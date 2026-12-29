@@ -46,6 +46,9 @@ import {
   getAccountIdentity,
   getAccountStorageKeys,
 } from "./articles-repository";
+import { extractArticleContent } from "./content-extract";
+import { backendKeepsLocalContent, backendNeedsContentCapture } from "../utils/content-policy";
+import { listStoredContentKeys } from "../utils/content-store";
 import { TOKEN_CHECK_ALARM_NAME, TokenManager, tokenManager } from "./token-manager";
 
 /**
@@ -512,6 +515,20 @@ const handleSyncSettingsChange = (changes: Record<string, browser.storage.Storag
     }),
   );
 
+/**
+ * Reads the article body out of the live tab when the active backend can use it
+ * (local storage or content upload). Extraction is best-effort: any failure
+ * yields undefined and the save proceeds without content.
+ */
+const captureArticleContent = (tabId: number | undefined) =>
+  Effect.gen(function* () {
+    const backend = initializedSettings?.backend;
+    if (tabId === undefined || !backend || !backendNeedsContentCapture(backend)) {
+      return undefined;
+    }
+    return yield* extractArticleContent(tabId);
+  });
+
 const handleMessage = Effect.fn("background.message")(function* (rawMessage: unknown) {
   const message = yield* Effect.try({
     try: () => parseRuntimeMessage(rawMessage),
@@ -535,9 +552,16 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       if (!isValidUrl(url)) return invalidRequest("Invalid URL format");
       if (!isValidHttpUrl(url)) return invalidRequest("Only HTTP and HTTPS URLs can be saved");
       const repository = yield* getArticlesRepository;
-      const { article } = yield* repository.saveArticleOptimistic({ url, title }, (error) => {
-        void notifyRollbackIfPopupClosed(KEPT_LOCALLY, error);
-      });
+      const tabs = yield* browserCall("query tabs", () =>
+        browser.tabs.query({ active: true, currentWindow: true }),
+      );
+      const content = yield* captureArticleContent(tabs[0]?.id);
+      const { article } = yield* repository.saveArticleOptimistic(
+        { url, title, ...(content ? { content } : {}) },
+        (error) => {
+          void notifyRollbackIfPopupClosed(KEPT_LOCALLY, error);
+        },
+      );
       yield* refreshActiveTabUi;
       return article;
     }
@@ -567,6 +591,11 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       const repository = yield* getArticlesRepository;
       const url = message.payload.url?.trim();
       const validUrl = url && isValidHttpUrl(url) ? url : undefined;
+      const backend = initializedSettings?.backend;
+      const epubUrls =
+        backend && backendKeepsLocalContent(backend)
+          ? yield* Effect.promise(() => listStoredContentKeys().catch(() => [] as string[]))
+          : [];
       const [articles, savedArticle, pendingSaves, syncProblem] = yield* Effect.all(
         [
           repository.getAllSortedArticles,
@@ -579,6 +608,7 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       return {
         diagnostic: getStorageDiagnostic() ?? null,
         articles,
+        epubUrls,
         savedArticle,
         pendingSaves,
         syncProblem,
@@ -900,8 +930,13 @@ const togglePageSave = (tab: Tab) =>
                       url,
                       title: tab.title || "Untitled",
                     });
+                    const content = yield* captureArticleContent(tab.id);
                     return yield* repository.saveArticleOptimistic(
-                      { url, title: tab.title || "Untitled" },
+                      {
+                        url,
+                        title: tab.title || "Untitled",
+                        ...(content ? { content } : {}),
+                      },
                       notifyToggleFailure,
                     );
                   });

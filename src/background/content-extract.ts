@@ -1,0 +1,57 @@
+import { Effect } from "effect";
+import type { ArticleContent } from "../types/common";
+import { IS_CHROMIUM } from "../utils/chromium";
+
+const SCRIPT_FILES = ["vendor/Readability.js", "content/extract.js"] as const;
+
+const toContent = (value: unknown): ArticleContent | undefined => {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.html !== "string" || !record.html) return undefined;
+  const content: ArticleContent = {
+    html: record.html,
+    text: typeof record.text === "string" ? record.text : "",
+  };
+  for (const key of ["title", "byline", "excerpt", "siteName", "lang", "publishedTime"] as const) {
+    const field = record[key];
+    if (typeof field === "string" && field) content[key] = field;
+  }
+  return content;
+};
+
+interface InjectionResult {
+  readonly result?: unknown;
+}
+
+interface ScriptingApi {
+  executeScript(details: {
+    target: { tabId: number };
+    files: string[];
+  }): Promise<InjectionResult[]>;
+}
+
+const extract = async (tabId: number): Promise<ArticleContent | undefined> => {
+  if (IS_CHROMIUM) {
+    const scripting = (browser as unknown as { scripting?: ScriptingApi }).scripting;
+    if (!scripting?.executeScript) return undefined;
+    const results = await scripting.executeScript({ target: { tabId }, files: [...SCRIPT_FILES] });
+    return toContent(results[0]?.result);
+  }
+  // Firefox MV2 injects one file per call; both land in the same isolated world,
+  // so Readability.js's global is visible to extract.js.
+  await browser.tabs.executeScript(tabId, { file: SCRIPT_FILES[0] });
+  const results = (await browser.tabs.executeScript(tabId, {
+    file: SCRIPT_FILES[1],
+  })) as InjectionResult[] | undefined;
+  const raw: unknown = results?.[0]?.result;
+  return toContent(raw);
+};
+
+/**
+ * Best-effort article extraction from the tab's live DOM. Any failure —
+ * chrome:// pages, missing host permission, no article found — yields
+ * undefined and the save proceeds without content. Implemented with
+ * Effect.promise so a rejection degrades to undefined rather than failing.
+ */
+export const extractArticleContent = (tabId: number): Effect.Effect<ArticleContent | undefined> =>
+  Effect.promise(() => extract(tabId).catch(() => undefined));

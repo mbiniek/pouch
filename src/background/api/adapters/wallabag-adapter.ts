@@ -271,9 +271,13 @@ export const createWallabagAdapter = Effect.fn("wallabag.acquire")(function* (
   const adapter: EffectAdapter = {
     saveArticle: Effect.fn("wallabag.save")(function* (article: SavingArticle) {
       // Wallabag 2.7+ treats an empty title as null, overwriting the scraped title.
-      const body = article.title.trim()
-        ? { url: article.url, title: article.title }
-        : { url: article.url };
+      // `content` carries the article body captured in the page, so paywalled or
+      // bot-blocked pages save what the user actually saw instead of a refetch.
+      const body = {
+        url: article.url,
+        ...(article.title.trim() ? { title: article.title } : {}),
+        ...(article.content ? { content: article.content.html } : {}),
+      };
       const data = yield* request("/api/entries.json", {
         operation: "wallabag.save",
         mutation: "save",

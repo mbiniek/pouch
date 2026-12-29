@@ -48,8 +48,10 @@
   "permissions": [
     "activeTab",
     "storage",
+    "unlimitedStorage",
     "contextMenus",
     "notifications",
+    "downloads",
     "tabs",
     "alarms",
     "bookmarks",

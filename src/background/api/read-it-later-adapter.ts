@@ -1,10 +1,12 @@
-import type { Article } from "../../types/common";
+import type { Article, ArticleContent } from "../../types/common";
 
 export interface SavingArticle {
   /** A replay with an unknown original folder must never target a replacement tree. */
   bookmarkFolderId?: string | null;
   url: string;
   title: string;
+  /** Article body captured in the page; only adapters that accept content send it. */
+  content?: ArticleContent;
   /** True for unvisited hyperlinks (e.g. context-menu "Save link") where the server should follow redirects. */
   resolveFinalUrl?: boolean;
 }
