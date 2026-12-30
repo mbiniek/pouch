@@ -111,6 +111,14 @@ test("only one Kindle mailbox can be configured, and the send request cannot ove
   }
 });
 
+test("the last base64 block counts toward the exact 25 MB attachment limit", () => {
+  const full = "A".repeat(Math.ceil(KINDLE_LIMIT / 3) * 4 - 2);
+  const parse = (tail: string) =>
+    parseRuntimeMessage({ ...send, payload: { ...payload, epub: full + tail } });
+  expect(parse("==").type).toBe("sendToKindle");
+  for (const tail of ["A=", "AA", "="]) expect(() => parse(tail)).toThrow(InvalidRequest);
+});
+
 test("a local connection belongs to the saved account and contains no OAuth credentials", async () => {
   local = {};
   reply = () => ({ status: "connected", id, sender, refreshToken: "secret" });

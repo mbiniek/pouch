@@ -1,5 +1,7 @@
 # Send to Kindle with Pouch
 
+These instructions cover the Windows helper. For Firefox or Chromium without a desktop helper, use **Settings → Send to Kindle → Set up Google Apps Script**. An existing Windows connection stays in place until you disconnect it. To try the script without changing that connection, use another browser profile and save a test article there.
+
 Use the Chromium build of Pouch in a current version of **Opera on Windows x64**, a Gmail account and one `@kindle.com` address. Setup is per Windows user. One browser profile and one saved Pouch account can be connected at a time.
 
 ## 1. Prepare Google and Amazon
@@ -21,7 +23,7 @@ Use the Chromium build of Pouch in a current version of **Opera on Windows x64**
 
 3. In `opera://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the extracted `pouch` folder containing `manifest.json`. Leave Developer mode on. The ID must be `hekmnhcdhmakfhnjhklpopfbaecdhkga`. This fork shares the original extension’s ID. Use a separate Opera profile if you already use another build. Quick Actions is optional.
 4. Open Pouch’s gear icon. Select **Browser Bookmarks** and **Save Settings** for a local setup. Pouch can also use existing local copies for LinkAce and Linkwarden; both integrations are experimental and have not been tested with live servers. Switching Pouch accounts can clear stored article copies.
-5. Under **Send to Kindle**, choose **Enable Windows helper** and allow communication with native applications. If **Reload Pouch** appears, save any other changes, click it and reopen Settings. Opera can require a new background worker before the permission takes effect.
+5. Under **Send to Kindle**, select **Windows helper** as the delivery method. Choose **Enable Windows helper** and allow communication with native applications. If **Reload Pouch** appears, save any other changes, click it and reopen Settings. Opera can require a new background worker before the permission takes effect.
 6. Enter your Kindle address, choose **Connect Gmail**, and complete Google sign-in in your default browser within three minutes. Return to Settings and check that **Connected as** shows the exact address approved by Amazon. Connecting sends no email.
 
 ## 3. Send an EPUB
