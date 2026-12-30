@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import type { Article } from "../src/types/common";
 
 interface FakeElement {
@@ -11,6 +11,8 @@ interface FakeElement {
   target: string;
   rel: string;
   disabled: boolean;
+  checked: boolean;
+  hidden: boolean;
   selected: boolean;
   style: Record<string, string>;
   dataset: Record<string, string>;
@@ -58,6 +60,8 @@ function makeElement(id = ""): FakeElement {
     target: "",
     rel: "",
     disabled: false,
+    checked: false,
+    hidden: false,
     selected: false,
     style: {},
     dataset: {},
@@ -131,6 +135,14 @@ for (const id of [
   "empty-message",
   "no-results-message",
   "sr-live",
+  "select-articles",
+  "selection-bar",
+  "selection-footer",
+  "selection-count",
+  "select-results",
+  "clear-selection",
+  "download-collection",
+  "cancel-selection",
 ]) {
   elements.set(id, makeElement(id));
 }
@@ -139,6 +151,7 @@ pagination.className = "pagination";
 
 let domReadyHandler: (() => void | Promise<void>) | undefined;
 let bodyClickHandler: ((event: MouseEvent) => void) | undefined;
+let storageChanged: (changes: Record<string, unknown>, area: string) => void;
 const runtimeListeners: ((
   msg: unknown,
   sender: unknown,
@@ -175,6 +188,7 @@ Object.assign(globalThis, {
   browser: {
     tabs: { query: async () => [activeTab] },
     storage: {
+      onChanged: { addListener: (listener: typeof storageChanged) => (storageChanged = listener) },
       local: {
         get: async () => {
           await previewRead;
@@ -403,6 +417,7 @@ test("popup draws the stored first page while the background wakes, then the bac
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(el("articles").children).toHaveLength(10);
   expect(el("page-info").textContent).toBe("of 2");
+  expect(el("select-articles").hidden).toBe(true);
   expect(el("save-page-button").disabled).toBe(true);
 
   answer({ diagnostic: null, articles: [...sampleArticles], normalizeOnCompare: false });
@@ -507,4 +522,164 @@ test("popup says why the list is out of date when sync keeps failing", async () 
   await domReadyHandler?.();
   expect(el("articles").children).toHaveLength(10);
   expect(el("article-list").querySelector(".error-banner")).not.toBeNull();
+});
+
+const store = await import("../src/utils/content-store");
+const epub = await import("../src/popup/epub-export");
+const checkboxes = () => el("articles").querySelectorAll(".epub-checkbox");
+const toggle = (index: number) => {
+  const box = checkboxes()[index];
+  box.checked = !box.checked;
+  box.listeners.change[0]();
+};
+
+async function openSelection() {
+  handleMessage = async () => ({
+    articles: [...sampleArticles],
+    epubUrls: sampleArticles.filter((_, i) => i !== 4).map((a) => a.url),
+    epubOwner: "articles:a",
+  });
+  await domReadyHandler?.();
+  expect(el("select-articles").hidden).toBe(false);
+  expect(el("articles").querySelectorAll(".epub-button")).toHaveLength(9);
+  click(el("select-articles"));
+  expect(el("download-collection").disabled).toBe(true);
+}
+
+test("selection spans pages and filters; clearing and cancelling leave articles alone", async () => {
+  await openSelection();
+  expect(checkboxes()).toHaveLength(10);
+  expect(checkboxes()[4].disabled).toBe(true);
+  expect(el("articles").querySelector(".selection-unavailable")?.textContent).toBe(
+    "No saved article content",
+  );
+  expect(el("articles").querySelector(".delete-button")).toBeNull();
+  toggle(2);
+  el("search").value = "Article";
+  el("search").listeners.input[0]();
+  click(el("select-results"));
+  expect(el("selection-count").textContent).toBe("14 selected");
+  click(el("next-page"));
+  expect(checkboxes().every((box) => box.checked)).toBe(true);
+  toggle(0);
+  expect(el("download-collection").textContent).toBe("Download EPUB (13)");
+  el("search").value = "Special";
+  el("search").listeners.input[0]();
+  expect(checkboxes()).toHaveLength(1);
+  expect(checkboxes()[0].checked).toBe(true);
+  click(el("clear-selection"));
+  expect(el("selection-count").textContent).toBe("0 selected");
+  expect(el("download-collection").disabled).toBe(true);
+  toggle(0);
+  click(el("cancel-selection"));
+  expect(el("selection-bar").hidden).toBe(true);
+  expect(el("articles").querySelectorAll(".epub-button")).toHaveLength(1);
+  expect(sentMessages.map((msg) => msg.type)).toEqual(["getPopupState"]);
+});
+
+test("double clicking exports once, in list order, including a hidden selection", async () => {
+  await openSelection();
+  const read = spyOn(store, "readExportContent").mockImplementation(async (_, groups) =>
+    groups.map(([url]) => ({ url, html: "<p>Body</p>", text: "Body", capturedAt: "" })),
+  );
+  const check = spyOn(store, "checkContentOwner").mockResolvedValue(undefined);
+  const download = spyOn(epub, "downloadEpub").mockImplementation(() => {});
+  try {
+    toggle(2);
+    toggle(0);
+    el("search").value = "Special";
+    el("search").listeners.input[0]();
+    expect(read).not.toHaveBeenCalled();
+    click(el("download-collection"));
+    click(el("download-collection"));
+    expect(el("download-collection").disabled).toBe(true);
+    await Bun.sleep(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("articles:a", [
+      [sampleArticles[0].url],
+      [sampleArticles[2].url],
+    ]);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(download.mock.calls[0][1]).toMatch(/^Pouch-\d{4}-\d{2}-\d{2}\.epub$/);
+    expect(el("selection-footer").hidden).toBe(true);
+    expect(el("sr-live").textContent).toBe("EPUB download started.");
+    expect(sentMessages.map((msg) => msg.type)).toEqual(["getPopupState"]);
+  } finally {
+    read.mockRestore();
+    check.mockRestore();
+    download.mockRestore();
+  }
+});
+
+test("missing copies are named, read failures allow retry, and changing account cancels export", async () => {
+  await openSelection();
+  const copy = { url: sampleArticles[0].url, html: "<p>Body</p>", text: "Body", capturedAt: "" };
+  const read = spyOn(store, "readExportContent")
+    .mockResolvedValueOnce([copy, undefined])
+    .mockRejectedValueOnce(new Error("Cannot read articles"))
+    .mockResolvedValue([copy]);
+  const check = spyOn(store, "checkContentOwner").mockResolvedValue(undefined);
+  const download = spyOn(epub, "downloadEpub").mockImplementation(() => {});
+  try {
+    toggle(0);
+    toggle(2);
+    click(el("download-collection"));
+    await Bun.sleep(0);
+    expect(el("sr-live").textContent).toContain(sampleArticles[2].title);
+    expect(el("selection-count").textContent).toBe("1 selected");
+    expect(checkboxes()[0].checked).toBe(true);
+    expect(checkboxes()[2].disabled).toBe(true);
+    click(el("download-collection"));
+    await Bun.sleep(0);
+    expect(el("download-collection").disabled).toBe(false);
+    expect(checkboxes()[0].checked).toBe(true);
+    click(el("download-collection"));
+    storageChanged({ backend: { oldValue: "bookmarks", newValue: "wallabag" } }, "sync");
+    await Bun.sleep(0);
+    expect(el("selection-footer").hidden).toBe(true);
+    expect(el("select-articles").hidden).toBe(true);
+    expect(el("sr-live").textContent).toContain("Account changed");
+    expect(download).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    check.mockRestore();
+    download.mockRestore();
+  }
+});
+
+test("a removed entry does not disable a remaining entry with the same stored URL", async () => {
+  const first = sampleArticles[0];
+  const other = { ...sampleArticles[1], givenUrl: first.url };
+  let articles = [first, other];
+  handleMessage = async () => ({ articles, epubUrls: [first.url], epubOwner: "articles:a" });
+  await domReadyHandler?.();
+  click(el("select-articles"));
+  click(el("select-results"));
+  expect(el("selection-count").textContent).toBe("2 selected");
+  articles = [other];
+  for (const listener of runtimeListeners) {
+    listener({ type: "cacheUpdated", event: { type: "synced", total: 1 } }, {}, () => {});
+  }
+  await Bun.sleep(0);
+  const read = spyOn(store, "readExportContent").mockResolvedValue([
+    { url: first.url, html: "<p>Body</p>", text: "Body", capturedAt: "" },
+  ]);
+  const check = spyOn(store, "checkContentOwner").mockResolvedValue(undefined);
+  const download = spyOn(epub, "downloadEpub").mockImplementation(() => {});
+  try {
+    click(el("download-collection"));
+    await Bun.sleep(0);
+    expect(download).not.toHaveBeenCalled();
+    expect(el("sr-live").textContent).toContain(first.title);
+    expect(el("selection-count").textContent).toBe("1 selected");
+    expect(checkboxes()[0].checked).toBe(true);
+    expect(checkboxes()[0].disabled).toBe(false);
+    click(el("download-collection"));
+    await Bun.sleep(0);
+    expect(download).toHaveBeenCalledTimes(1);
+  } finally {
+    read.mockRestore();
+    check.mockRestore();
+    download.mockRestore();
+  }
 });

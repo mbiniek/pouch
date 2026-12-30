@@ -49,7 +49,6 @@ import {
 import { extractArticleContent } from "./content-extract";
 import { backendKeepsLocalContent, backendNeedsContentCapture } from "../utils/content-policy";
 import {
-  clearStoredContent,
   getStoredContentOwner,
   setStoredContentOwner,
   listStoredContentKeys,
@@ -366,8 +365,8 @@ function initializeRepository(settings: Settings, transferFrom?: Settings) {
     .then(async () => {
       const owner = await getStoredContentOwner();
       if (owner === scope) return;
-      if (!transferFrom || owner !== contentOwner(transferFrom)) await clearStoredContent();
-      await setStoredContentOwner(scope);
+      const keepCopies = transferFrom && owner === contentOwner(transferFrom);
+      await setStoredContentOwner(scope, { clear: !keepCopies });
     })
     .catch((error) => {
       logger.warn("Failed to scope stored article content:", error);
@@ -560,12 +559,17 @@ const handleSyncSettingsChange = (changes: Record<string, browser.storage.Storag
  */
 const captureArticleContent = (tabId: number | undefined, url: string) =>
   Effect.gen(function* () {
-    const backend = initializedSettings?.backend;
-    if (tabId === undefined || !backend || !backendNeedsContentCapture(backend)) {
+    const settings = initializedSettings;
+    if (tabId === undefined || !settings || !backendNeedsContentCapture(settings.backend)) {
       return undefined;
     }
+    const ready = ownerUpdate;
     const capture = yield* extractArticleContent(tabId);
-    return capture?.pageUrl.trim() === url ? capture.content : undefined;
+    if (!capture || capture.pageUrl.trim() !== url) return undefined;
+    // On a fresh install the first save can finish extraction before the
+    // owner's initial clear. Do not lose that copy or carry it across accounts.
+    const owner = yield* Effect.promise(() => ready.then(getStoredContentOwner));
+    return ready === ownerUpdate && owner === contentOwner(settings) ? capture.content : undefined;
   });
 
 const handleMessage = Effect.fn("background.message")(function* (rawMessage: unknown) {
@@ -635,15 +639,24 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       const repository = yield* getArticlesRepository;
       const url = message.payload.url?.trim();
       const validUrl = url && isValidHttpUrl(url) ? url : undefined;
-      const backend = initializedSettings?.backend;
+      const settings = initializedSettings;
+      // Only local backends expose an opaque owner key. Never send credentials
+      // or identify the account from the potentially stale first-page preview.
+      const epubOwner =
+        settings && backendKeepsLocalContent(settings.backend) ? contentOwner(settings) : undefined;
+      const updating = ownerUpdate;
       const [articles, savedArticle, pendingSaves, syncProblem, epubUrls] = yield* Effect.all(
         [
           repository.getAllSortedArticles,
           validUrl ? repository.findSaved(validUrl) : Effect.void,
           repository.getPendingSaveStatuses,
           repository.getSyncProblem.pipe(Effect.orElseSucceed(() => undefined)),
-          backend && backendKeepsLocalContent(backend)
-            ? Effect.promise(() => listStoredContentKeys().catch(() => [] as string[]))
+          epubOwner
+            ? Effect.promise(async () => {
+                await updating;
+                if ((await getStoredContentOwner()) !== epubOwner) return undefined;
+                return listStoredContentKeys();
+              })
             : Effect.void,
         ],
         { concurrency: "unbounded" },
@@ -651,7 +664,8 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       return {
         diagnostic: getStorageDiagnostic() ?? null,
         articles,
-        epubUrls,
+        epubUrls: updating === ownerUpdate ? epubUrls : undefined,
+        epubOwner: updating === ownerUpdate && epubUrls ? epubOwner : undefined,
         savedArticle,
         pendingSaves,
         syncProblem,

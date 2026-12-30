@@ -2,9 +2,8 @@ import type { StoredArticleContent } from "./content-store";
 import { createZipStore } from "./zip";
 
 /**
- * Builds a single-article EPUB 3 from a stored Readability capture. Entries
- * are stored uncompressed; remote images keep their URLs (readers fetch them
- * when online). The popup uses DOM parsing and XML serialization.
+ * Builds an EPUB 3 from stored Readability captures. Entries
+ * are stored uncompressed. The popup uses DOM parsing and XML serialization.
  */
 
 const DROP_TAGS =
@@ -132,8 +131,36 @@ function isXhtmlWellFormed(fragment: string): boolean {
   return doc.querySelector("parsererror") === null;
 }
 
+function httpUrl(value: string, base?: string): string | undefined {
+  const url = URL.parse(value, base);
+  return url?.protocol === "https:" || url?.protocol === "http:" ? url.href : undefined;
+}
+
+// An EPUB may link to an external image, but cannot load it as an img resource.
+// Relative links (including fragment links to IDs removed above) belong to the site.
+function linkCollectionResources(root: HTMLElement, articleUrl: string): void {
+  for (const link of root.querySelectorAll("a[href]")) {
+    const href = httpUrl(link.getAttribute("href") ?? "", articleUrl);
+    if (href) link.setAttribute("href", href);
+    else link.removeAttribute("href");
+  }
+  for (const image of root.querySelectorAll("img")) {
+    const alt = image.alt.trim();
+    const src = image.getAttribute("src");
+    const href = src && httpUrl(src, articleUrl);
+    if (!href || image.closest("a")) {
+      image.replaceWith(alt || (href ? "Image" : ""));
+      continue;
+    }
+    const link = root.ownerDocument.createElement("a");
+    link.href = href;
+    link.textContent = alt || "Image";
+    image.replaceWith(link);
+  }
+}
+
 /** DOM-based sanitize + XML serialization; produces a well-formed XHTML fragment. */
-function toXhtmlFragmentDom(html: string): string | undefined {
+function toXhtmlFragmentDom(html: string, articleUrl?: string): string | undefined {
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
     return undefined;
   }
@@ -155,6 +182,7 @@ function toXhtmlFragmentDom(html: string): string | undefined {
     }
     cleanAttributes(el);
   }
+  if (articleUrl !== undefined) linkCollectionResources(root, articleUrl);
   const textWalker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
   while (textWalker.nextNode()) texts.push(textWalker.currentNode as Text);
@@ -189,9 +217,11 @@ const VOID_OPEN = new RegExp(`<(${VOID_TAGS})((?:"[^"]*"|'[^']*'|[^'">])*)>`, "g
 const VOID_CLOSE = new RegExp(`</(?:${VOID_TAGS})\\s*>`, "gi");
 
 /** Converts sanitized article HTML into an XHTML fragment. */
-function toXhtmlFragment(html: string, text: string): string {
-  if (typeof DOMParser !== "undefined") {
-    return toXhtmlFragmentDom(html) ?? `<p>${escapeXml(text)}</p>`;
+function toXhtmlFragment(html: string, text: string, articleUrl?: string): string {
+  // Collections need a DOM to resolve links and validate every chapter. Fall
+  // back to the capture's plain text if either step is unavailable.
+  if (typeof DOMParser !== "undefined" || articleUrl !== undefined) {
+    return toXhtmlFragmentDom(html, articleUrl)?.trim() || `<p>${escapeXml(text)}</p>`;
   }
   return sanitizeArticleHtml(html)
     .replace(VOID_CLOSE, "")
@@ -235,26 +265,41 @@ ${body}
 </html>
 `;
 
-const NAV_TEMPLATE = (lang: string, title: string) => `<?xml version="1.0" encoding="utf-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${escapeAttr(lang)}" lang="${escapeAttr(lang)}">
-<head><meta charset="utf-8"/><title>${escapeXml(title)}</title></head>
-<body>
-<nav epub:type="toc" id="toc"><h1>${escapeXml(title)}</h1>
-<ol><li><a href="chapter.xhtml">${escapeXml(title)}</a></li></ol>
-</nav>
-</body>
-</html>
-`;
+interface Chapter {
+  id: string;
+  href: string;
+  title: string;
+  lang: string;
+  xhtml: string;
+}
 
-const OPF_TEMPLATE = (options: {
+interface Publication {
   uid: string;
   title: string;
   creator?: string;
   description?: string;
   language: string;
   modified: string;
-}) => `<?xml version="1.0" encoding="utf-8"?>
+  chapters: readonly Chapter[];
+}
+
+const NAV_TEMPLATE = ({
+  language: lang,
+  title,
+  chapters,
+}: Publication) => `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${escapeAttr(lang)}" lang="${escapeAttr(lang)}">
+<head><meta charset="utf-8"/><title>${escapeXml(title)}</title></head>
+<body>
+<nav epub:type="toc" id="toc"><h1>${escapeXml(title)}</h1>
+<ol>${chapters.map((chapter) => `<li><a href="${chapter.href}">${escapeXml(chapter.title)}</a></li>`).join("\n")}</ol>
+</nav>
+</body>
+</html>
+`;
+
+const OPF_TEMPLATE = (options: Publication) => `<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="${escapeAttr(options.language)}">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">
 <dc:identifier id="pub-id">${escapeXml(options.uid)}</dc:identifier>
@@ -266,9 +311,9 @@ ${options.description ? `<dc:description>${escapeXml(options.description)}</dc:d
 </metadata>
 <manifest>
 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-<item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+${options.chapters.map(({ id, href }) => `<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`).join("\n")}
 </manifest>
-<spine><itemref idref="chapter"/></spine>
+<spine>${options.chapters.map(({ id }) => `<itemref idref="${id}"/>`).join("\n")}</spine>
 </package>
 `;
 
@@ -278,40 +323,86 @@ const CONTAINER_XML = `<?xml version="1.0" encoding="utf-8"?>
 </container>
 `;
 
-export function buildEpub(record: StoredArticleContent): Uint8Array {
-  const title = record.title?.trim() || record.url;
-  const lang = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{1,8})*$/.test(record.lang ?? "")
-    ? (record.lang as string)
-    : "en";
-  const modified = (record.capturedAt || new Date().toISOString()).replace(/\.\d+Z$/, "Z");
-  const uid = `urn:pouch:article:${encodeURIComponent(record.url).slice(0, 200)}`;
+// Sites sometimes supply a human-readable date. Preserve it in full as text;
+// only machine-readable dates belong in an XHTML datetime attribute.
+const PUBLICATION_DATE =
+  /^\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:?\d\d)?)?$/;
+
+function publicationDate(value?: string): string {
+  const date = value?.trim();
+  if (!date) return "";
+  const label = PUBLICATION_DATE.test(date)
+    ? `<time datetime="${escapeAttr(date)}">${escapeXml(date.slice(0, 10))}</time>`
+    : escapeXml(date);
+  return `<p class="date">${label}</p>`;
+}
+
+function buildChapter(record: StoredArticleContent, number?: number): Chapter {
+  const id = number === undefined ? "chapter" : `chapter-${String(number).padStart(3, "0")}`;
+  const title = record.title?.replace(XML_ILLEGAL_CHARS, "").trim() || record.url;
+  const lang =
+    record.lang && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{1,8})*$/.test(record.lang) ? record.lang : "en";
+  const source = number === undefined ? undefined : httpUrl(record.url);
 
   const meta = [
     record.byline ? `<p class="author"><strong>${escapeXml(record.byline)}</strong></p>` : "",
-    record.publishedTime
-      ? `<p class="date"><time datetime="${escapeAttr(record.publishedTime)}">${escapeXml(record.publishedTime.slice(0, 10))}</time></p>`
-      : "",
+    publicationDate(record.publishedTime),
     record.siteName ? `<p class="site">${escapeXml(record.siteName)}</p>` : "",
+    source ? `<p class="source"><a href="${escapeAttr(source)}">Source</a></p>` : "",
   ].join("");
-  const chapterBody = `<h1>${escapeXml(title)}</h1>${meta}<div class="article">${toXhtmlFragment(record.html, record.text)}</div>`;
+  const body = toXhtmlFragment(
+    record.html,
+    record.text,
+    number === undefined ? undefined : record.url,
+  );
+  const chapterBody = `<h1>${escapeXml(title)}</h1>${meta}<div class="article">${body}</div>`;
+  return { id, href: `${id}.xhtml`, title, lang, xhtml: XHTML_TEMPLATE(lang, title, chapterBody) };
+}
 
+function packageEpub(publication: Publication): Uint8Array<ArrayBuffer> {
   return createZipStore([
     { name: "mimetype", data: "application/epub+zip" },
     { name: "META-INF/container.xml", data: CONTAINER_XML },
-    {
-      name: "OEBPS/content.opf",
-      data: OPF_TEMPLATE({
-        uid,
-        title,
-        ...(record.byline ? { creator: record.byline } : {}),
-        ...(record.excerpt ? { description: record.excerpt } : {}),
-        language: lang,
-        modified,
-      }),
-    },
-    { name: "OEBPS/nav.xhtml", data: NAV_TEMPLATE(lang, title) },
-    { name: "OEBPS/chapter.xhtml", data: XHTML_TEMPLATE(lang, title, chapterBody) },
+    { name: "OEBPS/content.opf", data: OPF_TEMPLATE(publication) },
+    { name: "OEBPS/nav.xhtml", data: NAV_TEMPLATE(publication) },
+    ...publication.chapters.map(({ href, xhtml }) => ({ name: `OEBPS/${href}`, data: xhtml })),
   ]);
+}
+
+export function buildEpub(record: StoredArticleContent): Uint8Array<ArrayBuffer> {
+  const chapter = buildChapter(record);
+  return packageEpub({
+    uid: `urn:pouch:article:${encodeURIComponent(record.url).slice(0, 200)}`,
+    title: chapter.title,
+    creator: record.byline,
+    description: record.excerpt,
+    language: chapter.lang,
+    modified: (record.capturedAt || new Date().toISOString()).replace(/\.\d+Z$/, "Z"),
+    chapters: [chapter],
+  });
+}
+
+/** Use the reader's calendar day even when UTC is already on another day. */
+export function epubCollectionNames(createdAt: Date) {
+  const month = String(createdAt.getMonth() + 1).padStart(2, "0");
+  const day = String(createdAt.getDate()).padStart(2, "0");
+  const date = `${createdAt.getFullYear()}-${month}-${day}`;
+  return { title: `Pouch ${date}`, fileName: `Pouch-${date}.epub` };
+}
+
+export function buildEpubCollection(
+  records: readonly StoredArticleContent[],
+  options: { title: string; createdAt: Date },
+): Uint8Array<ArrayBuffer> {
+  if (!records.length) throw new Error("Select at least one article to export.");
+  const chapters = records.map((record, index) => buildChapter(record, index + 1));
+  return packageEpub({
+    uid: `urn:uuid:${crypto.randomUUID()}`,
+    title: options.title,
+    language: chapters[0].lang,
+    modified: options.createdAt.toISOString().replace(/\.\d+Z$/, "Z"),
+    chapters,
+  });
 }
 
 export function epubFileName(record: StoredArticleContent): string {

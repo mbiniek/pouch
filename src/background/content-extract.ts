@@ -50,10 +50,11 @@ const extract = async (tabId: number): Promise<Capture | undefined> => {
   // Firefox MV2 injects one file per call; all land in the same isolated world,
   // so Readability's globals are visible to extract.js. tabs.executeScript
   // resolves to the completion values themselves, not { result } objects.
-  await browser.tabs.executeScript(tabId, { file: SCRIPT_FILES[0] });
-  await browser.tabs.executeScript(tabId, { file: SCRIPT_FILES[1] });
+  // Paths without a leading slash resolve relative to background/background.html.
+  await browser.tabs.executeScript(tabId, { file: `/${SCRIPT_FILES[0]}` });
+  await browser.tabs.executeScript(tabId, { file: `/${SCRIPT_FILES[1]}` });
   const results = (await browser.tabs.executeScript(tabId, {
-    file: SCRIPT_FILES[2],
+    file: `/${SCRIPT_FILES[2]}`,
   })) as unknown[] | undefined;
   return toContent(results?.[0]);
 };
