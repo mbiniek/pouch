@@ -85,6 +85,29 @@ describe("buildEpub", () => {
     expect(opf).toContain("<dc:title>https://example.com/article</dc:title>");
     expect(opf).toContain("<dc:language>en</dc:language>");
   });
+
+  test("regex fallback strips comments, control chars and unsafe URLs", () => {
+    const entries = unzipEntries(
+      buildEpub(
+        record({
+          html:
+            '<p>Hi&nbsp;there<br><img src="x.png">\x0Cend</p>' +
+            "<!-- a -- b -->" +
+            '<a href="java\tscript:alert(1)">bad</a>' +
+            '<a href="https://ok.test">good</a>',
+        }),
+      ),
+    );
+    const chapter = text.decode(entries.get("OEBPS/chapter.xhtml")!);
+    expect(chapter).toContain("Hi&#160;there");
+    expect(chapter).toContain("<br/>");
+    expect(chapter).toContain('<img src="x.png"/>');
+    expect(chapter).not.toContain("\x0C");
+    expect(chapter).not.toContain("<!--");
+    expect(chapter).not.toContain("javascript:");
+    expect(chapter).toContain('href="#"');
+    expect(chapter).toContain('href="https://ok.test"');
+  });
 });
 
 describe("epubFileName", () => {

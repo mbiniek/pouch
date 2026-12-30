@@ -2,7 +2,11 @@ import { Effect } from "effect";
 import type { ArticleContent } from "../types/common";
 import { IS_CHROMIUM } from "../utils/chromium";
 
-const SCRIPT_FILES = ["vendor/Readability.js", "content/extract.js"] as const;
+const SCRIPT_FILES = [
+  "vendor/Readability.js",
+  "vendor/Readability-readerable.js",
+  "content/extract.js",
+] as const;
 
 const toContent = (value: unknown): ArticleContent | undefined => {
   if (typeof value !== "object" || value === null) return undefined;
@@ -34,17 +38,21 @@ const extract = async (tabId: number): Promise<ArticleContent | undefined> => {
   if (IS_CHROMIUM) {
     const scripting = (browser as unknown as { scripting?: ScriptingApi }).scripting;
     if (!scripting?.executeScript) return undefined;
-    const results = await scripting.executeScript({ target: { tabId }, files: [...SCRIPT_FILES] });
+    const results = await scripting.executeScript({
+      target: { tabId },
+      files: [...SCRIPT_FILES],
+    });
     return toContent(results[0]?.result);
   }
-  // Firefox MV2 injects one file per call; both land in the same isolated world,
-  // so Readability.js's global is visible to extract.js.
+  // Firefox MV2 injects one file per call; all land in the same isolated world,
+  // so Readability's globals are visible to extract.js. tabs.executeScript
+  // resolves to the completion values themselves, not { result } objects.
   await browser.tabs.executeScript(tabId, { file: SCRIPT_FILES[0] });
+  await browser.tabs.executeScript(tabId, { file: SCRIPT_FILES[1] });
   const results = (await browser.tabs.executeScript(tabId, {
-    file: SCRIPT_FILES[1],
-  })) as InjectionResult[] | undefined;
-  const raw: unknown = results?.[0]?.result;
-  return toContent(raw);
+    file: SCRIPT_FILES[2],
+  })) as unknown[] | undefined;
+  return toContent(results?.[0]);
 };
 
 const EXTRACTION_TIMEOUT_MS = 8_000;

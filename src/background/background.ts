@@ -907,6 +907,13 @@ const togglePageSave = (tab: Tab) =>
     }
     const keys = tab.id !== undefined ? [`tab:${tab.id}`, `url:${url}`] : [`url:${url}`];
     const clickedAt = Date.now();
+    const repository = yield* getArticlesRepository;
+    // Content extraction reads the live DOM and can wait on a still-loading
+    // page, so it runs before the toggle lock: a second click must not sit
+    // behind an in-flight capture. The locked section re-checks the saved
+    // state, so a flip during capture just discards the extraction.
+    const preExisting = yield* repository.findSaved(url);
+    const earlyContent = preExisting ? undefined : yield* captureArticleContent(tab.id);
     const mutation = yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         if (keys.some((key) => inFlightToggles.has(key))) {
@@ -919,7 +926,6 @@ const togglePageSave = (tab: Tab) =>
       (acquired) =>
         acquired
           ? Effect.gen(function* () {
-              const repository = yield* getArticlesRepository;
               const existingArticle = yield* repository.findSaved(url);
               const nextSaved = !existingArticle;
               const mutationEffect = existingArticle
@@ -935,12 +941,11 @@ const togglePageSave = (tab: Tab) =>
                       url,
                       title: tab.title || "Untitled",
                     });
-                    const content = yield* captureArticleContent(tab.id);
                     return yield* repository.saveArticleOptimistic(
                       {
                         url,
                         title: tab.title || "Untitled",
-                        ...(content ? { content } : {}),
+                        ...(earlyContent ? { content: earlyContent } : {}),
                       },
                       notifyToggleFailure,
                     );

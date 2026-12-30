@@ -178,6 +178,22 @@ export async function clearStoredContent(): Promise<void> {
   await run("readwrite", (store) => store.clear());
 }
 
+/**
+ * The account scope that owns the store, kept as a record inside the DB so it
+ * survives cold starts without touching storage.local. It uses a key no article
+ * URL can collide with and is invisible to findStoredContent.
+ */
+const OWNER_KEY = "__pouchContentOwner";
+
+export async function getStoredContentOwner(): Promise<string | undefined> {
+  const record = await run<{ owner?: unknown }>("readonly", (store) => store.get(OWNER_KEY));
+  return typeof record?.owner === "string" ? record.owner : undefined;
+}
+
+export async function setStoredContentOwner(scope: string): Promise<void> {
+  await run("readwrite", (store) => store.put({ url: OWNER_KEY, owner: scope }));
+}
+
 /** Fire-and-forget variant for callers that must never wait on or fail over content. */
 export function forgetStoredContent(
   urls: readonly string[],

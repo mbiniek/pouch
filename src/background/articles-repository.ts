@@ -36,7 +36,9 @@ import {
   clearStoredContent,
   deleteStoredContent,
   findStoredContent,
+  getStoredContentOwner,
   putStoredContent,
+  setStoredContentOwner,
 } from "../utils/content-store";
 import { logger } from "../utils/logger";
 import { POPUP_PREVIEW_KEY, newestArticles, type PopupPreview } from "../utils/popup-preview";
@@ -560,16 +562,7 @@ export class ArticlesRepository {
       this.account.settings = settings;
       return;
     }
-    if (this.account) {
-      // Captured content is keyed by URL only; a different backend must not
-      // inherit (or upload) the previous backend's copies.
-      if (this.account.settings.backend !== settings.backend) {
-        void clearStoredContent().catch((error) =>
-          logger.warn("Failed to clear stored article content:", error),
-        );
-      }
-      this.account.retired = true;
-    }
+    if (this.account) this.account.retired = true;
     this.account = {
       settings,
       keys: getAccountStorageKeys(settings),
@@ -583,6 +576,27 @@ export class ArticlesRepository {
       remoteLocks: new Map(),
       inFlightMutations: new Set(),
     };
+    this.syncContentOwner(settings);
+  }
+
+  /**
+   * Captured content is keyed by URL only, so it belongs to one account. The
+   * owner marker lives inside the content DB itself because the repository is
+   * memory-only: a cold-started worker (Chromium MV3) or an account/backend
+   * switch must not inherit the previous owner's captures — a Wallabag save
+   * could otherwise upload a stale body for a URL it never captured.
+   */
+  private syncContentOwner(settings: Settings): void {
+    const scope = getAccountStorageKeys(settings).articles;
+    void (async () => {
+      try {
+        if ((await getStoredContentOwner()) === scope) return;
+        await clearStoredContent();
+        await setStoredContentOwner(scope);
+      } catch (error) {
+        logger.warn("Failed to scope stored article content:", error);
+      }
+    })();
   }
 
   /** Stops the account's work when its settings no longer apply; the next `initialize` starts anew. */
@@ -1124,7 +1138,7 @@ export class ArticlesRepository {
     if (article.content) {
       yield* this.storeCapturedContent(
         account,
-        [urlToSave, article.url, ...(canonicalUrl ? [canonicalUrl] : [])],
+        [urlToSave, ...(canonicalUrl ? [canonicalUrl] : [])],
         article.content,
       );
     }
@@ -1376,7 +1390,7 @@ export class ArticlesRepository {
     }
     const api = yield* this.adapter(account);
     const urlToSave = account.settings.normalizeOnSave ? canonicalUrl : article.url;
-    const contentKeys = [urlToSave, article.url, canonicalUrl];
+    const contentKeys = [urlToSave, canonicalUrl];
     if (article.content) {
       yield* this.storeCapturedContent(account, contentKeys, article.content);
     }
@@ -1841,9 +1855,20 @@ export class ArticlesRepository {
                 });
               }
             }
+            // An article counts as removed only when neither its id nor any of
+            // its URL variants survive: reconciliation replaces optimistic ids
+            // with real ones, and a changed id with the same URL is still the
+            // same saved page whose capture stays useful.
             const nextIds = new Set(next.map((a) => String(a.id)));
+            const nextUrls = new Set(next.flatMap((a) => articleContentUrls(a)));
+            const reconciledOptimisticIds = new Set(
+              reconciledDuringSync.map((r) => r.optimisticId),
+            );
             for (const a of articles) {
-              if (!nextIds.has(String(a.id))) removedBySync.push(a);
+              if (isOptimisticId(a.id) || reconciledOptimisticIds.has(String(a.id))) continue;
+              if (nextIds.has(String(a.id))) continue;
+              if (articleContentUrls(a).some((u) => nextUrls.has(u))) continue;
+              removedBySync.push(a);
             }
             return next;
           }),

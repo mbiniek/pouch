@@ -295,15 +295,16 @@ export const createWallabagAdapter = Effect.fn("wallabag.acquire")(function* (
           },
         });
       const data = yield* post(body).pipe(
-        // A captured body can be large enough for the server to reject it
-        // (413) or fail validation; the URL-only save is what Pouch did before
-        // content capture existed, so fall back to it once on a client error.
+        // A captured body can be large enough for the server or a proxy to
+        // reject it (413, validation errors, even 5xx on huge payloads); the
+        // URL-only save is what Pouch did before content capture existed, so
+        // fall back to it once. Auth, missing-endpoint and rate-limit failures
+        // would fail the same way without content, so they keep retrying as-is.
         Effect.catchIf(
           (error) =>
             article.content !== undefined &&
             error instanceof HttpFailure &&
             error.status >= 400 &&
-            error.status < 500 &&
             ![401, 403, 404, 429].includes(error.status),
           () => {
             const { content: _content, ...withoutContent } = body;

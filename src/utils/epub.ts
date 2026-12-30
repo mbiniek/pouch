@@ -7,53 +7,66 @@ import { createZipStore } from "./zip";
  * when online). No DOM is used so this runs in the popup and stays testable.
  */
 
-const BLOCK_TAGS =
-  /<(script|style|iframe|object|embed|form|input|button|select|textarea|noscript|svg|video|audio|source|canvas|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-const VOID_BLOCK_TAGS =
-  /<(script|style|iframe|object|embed|form|input|button|select|textarea|noscript|svg|video|audio|source|canvas|template)\b[^>]*\/?>/gi;
-const PICTURE_TAG = /<\/?picture\b[^>]*>/gi;
+const DROP_TAGS =
+  "script|style|iframe|object|embed|form|input|button|select|textarea|noscript|svg|video|audio|source|canvas|template|base|link|meta";
+const BLOCK_TAGS = new RegExp(`<(${DROP_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, "gi");
+const VOID_BLOCK_TAGS = new RegExp(`<(${DROP_TAGS})\\b[^>]*\\/?>`, "gi");
+const COMMENT_TAG = /<!--[\s\S]*?-->/g;
+// XML 1.0 legal chars only: tab, LF, CR and #x20-#xD7FF etc. Everything below
+// #x20 except tab/LF/CR is illegal and must go before serialization.
+// eslint-disable-next-line no-control-regex -- stripping control chars is the point
+const XML_ILLEGAL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
 const ON_ATTR = /\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
-const JS_URL = /(href|src)\s*=\s*(["']?)\s*javascript:[^"'>\s]*\2/gi;
+const JS_URL =
+  /(href|src)\s*=\s*(["']?)\s*j[\t\n\r]*a[\t\n\r]*v[\t\n\r]*a[\t\n\r]*s[\t\n\r]*c[\t\n\r]*r[\t\n\r]*i[\t\n\r]*p[\t\n\r]*t[\t\n\r]*:[^"'>\s]*\2/gi;
 const DISALLOWED_ATTR =
   /\s(class|id|style|srcset|sizes|loading|width|height|align|bgcolor|face|data-[\w-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
 
-// EPUB content documents are XHTML: void elements must self-close, boolean
-// attributes need an explicit value, and &nbsp; is not a defined XML entity.
-// Readability emits HTML serialization. Where a DOM exists (the popup) the
-// fragment is sanitized and re-serialized properly; the regex path below is a
-// fallback for non-DOM environments and covers the common cases.
-const VOID_TAGS = "area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr";
-const VOID_OPEN = new RegExp(`<(${VOID_TAGS})((?:"[^"]*"|'[^']*'|[^'">])*)>`, "gi");
-const VOID_CLOSE = new RegExp(`</(?:${VOID_TAGS})\\s*>`, "gi");
-
-const DROP_SELECTOR =
-  "script,style,iframe,object,embed,form,input,button,select,textarea,noscript,svg,video,audio,source,canvas,template";
-const DROP_ATTRS = new Set([
-  "class",
-  "id",
-  "style",
-  "srcset",
-  "sizes",
-  "loading",
-  "width",
-  "height",
-  "align",
-  "bgcolor",
-  "face",
+// Readability output is article HTML, but EPUB chapters are XHTML parsed by
+// strict readers: unknown elements are unwrapped (text is kept), only
+// allowlisted attributes survive, comments and XML-illegal characters are
+// dropped, and the result is re-validated as XHTML before use.
+const ALLOWED_TAGS = new Set([
+  "a", "abbr", "b", "bdi", "bdo", "blockquote", "br", "caption", "cite", "code",
+  "col", "colgroup", "data", "dd", "del", "dfn", "div", "dl", "dt", "em",
+  "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i",
+  "img", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "rp", "rt",
+  "ruby", "s", "samp", "small", "span", "strike", "strong", "sub", "sup",
+  "table", "tbody", "td", "tfoot", "th", "thead", "time", "tr", "u", "ul",
+  "var", "wbr",
+]);
+const ALLOWED_ATTRS = new Set([
+  "alt", "cite", "colspan", "datetime", "href", "rowspan", "src", "start", "title",
 ]);
 
-function dropAttrs(element: Element): void {
+const DROP_SELECTOR = `${DROP_TAGS.split("|").join(",")}`;
+
+/** Browsers strip tab/LF/CR anywhere in a URL before scheme checks. */
+const isJavaScriptUrl = (value: string): boolean =>
+  /^\s*javascript:/i.test(value.replace(/[\t\n\r]/g, ""));
+
+function cleanAttributes(element: Element): void {
   for (const attr of Array.from(element.attributes)) {
     const name = attr.name.toLowerCase();
-    if (name.startsWith("on") || name.startsWith("data-") || DROP_ATTRS.has(name)) {
+    if (!ALLOWED_ATTRS.has(name)) {
       element.removeAttribute(attr.name);
-    } else if (
-      (name === "href" || name === "src") &&
-      /^\s*javascript:/i.test(attr.value)
-    ) {
-      element.setAttribute(name, "#");
+      continue;
+    }
+    const value = attr.value.replace(XML_ILLEGAL_CHARS, "");
+    if (value !== attr.value) element.setAttribute(attr.name, value);
+    if ((name === "href" || name === "src") && isJavaScriptUrl(value)) {
+      element.setAttribute(attr.name, "#");
     }
   }
+}
+
+function isXhtmlWellFormed(fragment: string): boolean {
+  if (typeof DOMParser === "undefined") return true;
+  const doc = new DOMParser().parseFromString(
+    `<div xmlns="http://www.w3.org/1999/xhtml">${fragment}</div>`,
+    "application/xhtml+xml",
+  );
+  return doc.querySelector("parsererror") === null;
 }
 
 /** DOM-based sanitize + XML serialization; produces a well-formed XHTML fragment. */
@@ -63,30 +76,56 @@ function toXhtmlFragmentDom(html: string): string | undefined {
   }
   const doc = new DOMParser().parseFromString(html, "text/html");
   const root = doc.body;
+  // Comments can contain "--" which is illegal in XML, and conditional
+  // comments carry nothing a reader needs.
+  const comments: Comment[] = [];
+  const commentWalker = doc.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+  while (commentWalker.nextNode()) comments.push(commentWalker.currentNode as Comment);
+  for (const comment of comments) comment.remove();
   for (const el of Array.from(root.querySelectorAll(DROP_SELECTOR))) el.remove();
-  // <picture> wraps sources plus an <img> fallback; keep the fallback, drop the rest.
-  for (const picture of Array.from(root.querySelectorAll("picture"))) {
-    picture.replaceWith(...Array.from(picture.childNodes));
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    if (!ALLOWED_TAGS.has(el.tagName.toLowerCase())) {
+      // Unknown elements (o:p, Vue/Angular artifacts, custom elements) are
+      // unwrapped so their text survives without their markup or attributes.
+      el.replaceWith(...Array.from(el.childNodes));
+      continue;
+    }
+    cleanAttributes(el);
   }
-  for (const el of Array.from(root.querySelectorAll("*"))) dropAttrs(el);
+  const textWalker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  while (textWalker.nextNode()) texts.push(textWalker.currentNode as Text);
+  for (const text of texts) {
+    text.data = text.data.replace(XML_ILLEGAL_CHARS, "");
+  }
   const xml = new XMLSerializer();
   let out = "";
   for (const node of Array.from(root.childNodes)) out += xml.serializeToString(node);
-  return out;
+  // XMLSerializer on an HTML tree does not guarantee well-formedness; if the
+  // fragment does not re-parse as XHTML, let the caller fall back.
+  return isXhtmlWellFormed(out) ? out : undefined;
 }
 
-/** Readability output is already article HTML; this strips what a reader must never see. */
+/** Fallback for non-DOM environments: strips what a reader must never see. */
 function sanitizeArticleHtml(html: string): string {
   return html
+    .replace(COMMENT_TAG, "")
+    .replace(XML_ILLEGAL_CHARS, "")
     .replace(BLOCK_TAGS, "")
     .replace(VOID_BLOCK_TAGS, "")
-    .replace(PICTURE_TAG, "")
     .replace(ON_ATTR, "")
     .replace(JS_URL, '$1="#"')
     .replace(DISALLOWED_ATTR, "");
 }
 
-/** Converts sanitized article HTML into a well-formed XHTML fragment. */
+// EPUB content documents are XHTML: void elements must self-close and
+// &nbsp; is not a defined XML entity. This path covers environments without
+// DOMParser; it cannot fix entities or markup the regexes cannot see.
+const VOID_TAGS = "area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr";
+const VOID_OPEN = new RegExp(`<(${VOID_TAGS})((?:"[^"]*"|'[^']*'|[^'">])*)>`, "gi");
+const VOID_CLOSE = new RegExp(`</(?:${VOID_TAGS})\\s*>`, "gi");
+
+/** Converts sanitized article HTML into an XHTML fragment. */
 function toXhtmlFragment(html: string): string {
   const dom = toXhtmlFragmentDom(html);
   if (dom !== undefined) return dom;
