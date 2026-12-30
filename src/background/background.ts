@@ -555,7 +555,12 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       const tabs = yield* browserCall("query tabs", () =>
         browser.tabs.query({ active: true, currentWindow: true }),
       );
-      const content = yield* captureArticleContent(tabs[0]?.id);
+      // The capture must come from the page being saved, not whatever tab is active.
+      const tab = tabs[0];
+      const content =
+        tab?.id !== undefined && tab.url?.trim() === url
+          ? yield* captureArticleContent(tab.id)
+          : undefined;
       const { article } = yield* repository.saveArticleOptimistic(
         { url, title, ...(content ? { content } : {}) },
         (error) => {

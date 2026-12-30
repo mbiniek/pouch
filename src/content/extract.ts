@@ -31,10 +31,13 @@ const extract = (): Record<string, unknown> | null => {
   try {
     if (typeof Readability !== "function") return null;
     let article: ReadabilityArticle | null = null;
+    // Readability.parse() mutates its input document, so each attempt gets a
+    // fresh clone — the page the user is looking at must stay untouched.
     // The default 500-character threshold rejects short but real articles;
     // retry with no threshold before giving up.
     for (const options of [undefined, { charThreshold: 0 }] as const) {
-      article = new Readability(document, options).parse();
+      const clone = document.cloneNode(true) as Document;
+      article = new Readability(clone, options).parse();
       if (article?.content) break;
       article = null;
     }

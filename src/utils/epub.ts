@@ -8,22 +8,95 @@ import { createZipStore } from "./zip";
  */
 
 const BLOCK_TAGS =
-  /<(script|style|iframe|object|embed|form|input|button|select|textarea|noscript|svg|video|audio|source|picture|canvas|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  /<(script|style|iframe|object|embed|form|input|button|select|textarea|noscript|svg|video|audio|source|canvas|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 const VOID_BLOCK_TAGS =
-  /<(script|style|iframe|object|embed|form|input|button|select|textarea|noscript|svg|video|audio|source|picture|canvas|template)\b[^>]*\/?>/gi;
+  /<(script|style|iframe|object|embed|form|input|button|select|textarea|noscript|svg|video|audio|source|canvas|template)\b[^>]*\/?>/gi;
+const PICTURE_TAG = /<\/?picture\b[^>]*>/gi;
 const ON_ATTR = /\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
 const JS_URL = /(href|src)\s*=\s*(["']?)\s*javascript:[^"'>\s]*\2/gi;
 const DISALLOWED_ATTR =
   /\s(class|id|style|srcset|sizes|loading|width|height|align|bgcolor|face|data-[\w-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
+
+// EPUB content documents are XHTML: void elements must self-close, boolean
+// attributes need an explicit value, and &nbsp; is not a defined XML entity.
+// Readability emits HTML serialization. Where a DOM exists (the popup) the
+// fragment is sanitized and re-serialized properly; the regex path below is a
+// fallback for non-DOM environments and covers the common cases.
+const VOID_TAGS = "area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr";
+const VOID_OPEN = new RegExp(`<(${VOID_TAGS})((?:"[^"]*"|'[^']*'|[^'">])*)>`, "gi");
+const VOID_CLOSE = new RegExp(`</(?:${VOID_TAGS})\\s*>`, "gi");
+
+const DROP_SELECTOR =
+  "script,style,iframe,object,embed,form,input,button,select,textarea,noscript,svg,video,audio,source,canvas,template";
+const DROP_ATTRS = new Set([
+  "class",
+  "id",
+  "style",
+  "srcset",
+  "sizes",
+  "loading",
+  "width",
+  "height",
+  "align",
+  "bgcolor",
+  "face",
+]);
+
+function dropAttrs(element: Element): void {
+  for (const attr of Array.from(element.attributes)) {
+    const name = attr.name.toLowerCase();
+    if (name.startsWith("on") || name.startsWith("data-") || DROP_ATTRS.has(name)) {
+      element.removeAttribute(attr.name);
+    } else if (
+      (name === "href" || name === "src") &&
+      /^\s*javascript:/i.test(attr.value)
+    ) {
+      element.setAttribute(name, "#");
+    }
+  }
+}
+
+/** DOM-based sanitize + XML serialization; produces a well-formed XHTML fragment. */
+function toXhtmlFragmentDom(html: string): string | undefined {
+  if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
+    return undefined;
+  }
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const root = doc.body;
+  for (const el of Array.from(root.querySelectorAll(DROP_SELECTOR))) el.remove();
+  // <picture> wraps sources plus an <img> fallback; keep the fallback, drop the rest.
+  for (const picture of Array.from(root.querySelectorAll("picture"))) {
+    picture.replaceWith(...Array.from(picture.childNodes));
+  }
+  for (const el of Array.from(root.querySelectorAll("*"))) dropAttrs(el);
+  const xml = new XMLSerializer();
+  let out = "";
+  for (const node of Array.from(root.childNodes)) out += xml.serializeToString(node);
+  return out;
+}
 
 /** Readability output is already article HTML; this strips what a reader must never see. */
 function sanitizeArticleHtml(html: string): string {
   return html
     .replace(BLOCK_TAGS, "")
     .replace(VOID_BLOCK_TAGS, "")
+    .replace(PICTURE_TAG, "")
     .replace(ON_ATTR, "")
     .replace(JS_URL, '$1="#"')
     .replace(DISALLOWED_ATTR, "");
+}
+
+/** Converts sanitized article HTML into a well-formed XHTML fragment. */
+function toXhtmlFragment(html: string): string {
+  const dom = toXhtmlFragmentDom(html);
+  if (dom !== undefined) return dom;
+  return sanitizeArticleHtml(html)
+    .replace(VOID_CLOSE, "")
+    .replace(VOID_OPEN, (_match, tag: string, attrs: string) => {
+      const cleaned = attrs.replace(/\/?\s*$/, "");
+      return `<${tag}${cleaned}/>`;
+    })
+    .replace(/&nbsp;/g, "&#160;");
 }
 
 const escapeXml = (text: string): string =>
@@ -103,7 +176,7 @@ const CONTAINER_XML = `<?xml version="1.0" encoding="utf-8"?>
 
 export function buildEpub(record: StoredArticleContent): Uint8Array {
   const title = record.title?.trim() || record.url;
-  const lang = /^[a-z]{2,3}([_-][a-zA-Z0-9]+)?$/.test(record.lang ?? "")
+  const lang = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{1,8})*$/.test(record.lang ?? "")
     ? (record.lang as string)
     : "en";
   const modified = (record.capturedAt || new Date().toISOString()).replace(/\.\d+Z$/, "Z");
@@ -116,7 +189,7 @@ export function buildEpub(record: StoredArticleContent): Uint8Array {
       : "",
     record.siteName ? `<p class="site">${escapeXml(record.siteName)}</p>` : "",
   ].join("");
-  const chapterBody = `<h1>${escapeXml(title)}</h1>${meta}<div class="article">${sanitizeArticleHtml(record.html)}</div>`;
+  const chapterBody = `<h1>${escapeXml(title)}</h1>${meta}<div class="article">${toXhtmlFragment(record.html)}</div>`;
 
   return createZipStore([
     { name: "mimetype", data: "application/epub+zip" },

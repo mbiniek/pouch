@@ -47,11 +47,27 @@ const extract = async (tabId: number): Promise<ArticleContent | undefined> => {
   return toContent(raw);
 };
 
+const EXTRACTION_TIMEOUT_MS = 8_000;
+
 /**
  * Best-effort article extraction from the tab's live DOM. Any failure —
- * chrome:// pages, missing host permission, no article found — yields
- * undefined and the save proceeds without content. Implemented with
- * Effect.promise so a rejection degrades to undefined rather than failing.
+ * chrome:// pages, missing host permission, no article found, a wedged
+ * injection — yields undefined and the save proceeds without content.
+ * Implemented with Effect.promise so a rejection degrades to undefined
+ * rather than failing; the race keeps a hung injection from delaying the
+ * durable save commit.
  */
 export const extractArticleContent = (tabId: number): Effect.Effect<ArticleContent | undefined> =>
-  Effect.promise(() => extract(tabId).catch(() => undefined));
+  Effect.promise(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(undefined);
+      }, EXTRACTION_TIMEOUT_MS);
+    });
+    // Clearing matters under Node/Bun test runners: a settled race must not
+    // leave a pending timer holding the process open.
+    return Promise.race([extract(tabId).catch(() => undefined), timeout]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  });

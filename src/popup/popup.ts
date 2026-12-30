@@ -229,6 +229,23 @@ function renderFromLocalCache(): void {
   displayArticles(slice);
 }
 
+// Content lands in IndexedDB during admitSave, before the remote save
+// confirms, so the EPUB button set is refreshed on save/delete events too.
+async function refreshEpubUrls(): Promise<void> {
+  try {
+    const response = (await browser.runtime.sendMessage({
+      type: "getPopupState",
+      payload: {},
+    })) as PopupStateResponse | undefined;
+    if (response?.epubUrls) {
+      epubUrlSet = new Set(response.epubUrls);
+      if (cachedArticles) renderFromLocalCache();
+    }
+  } catch {
+    // The button set is cosmetic; a missed refresh self-heals on reopen.
+  }
+}
+
 function handleCacheUpdated(message: CacheUpdatedMessage): void {
   if (isStorageStopped() || !cachedArticles || !message.event) return;
   const { event } = message;
@@ -264,6 +281,7 @@ function handleCacheUpdated(message: CacheUpdatedMessage): void {
       syncCurrentTabSavedFromCache();
       renderFromLocalCache();
     }
+    void refreshEpubUrls();
     return;
   }
   if (event.type === "optimisticDelete") {
@@ -276,6 +294,7 @@ function handleCacheUpdated(message: CacheUpdatedMessage): void {
       syncCurrentTabSavedFromCache();
       renderFromLocalCache();
     }
+    void refreshEpubUrls();
     return;
   }
   if (event.type === "synced") {
@@ -921,16 +940,14 @@ async function handleEpubExport(button: HTMLButtonElement): Promise<void> {
     const bytes = buildEpub(record);
     const blob = new Blob([new Uint8Array(bytes)], { type: "application/epub+zip" });
     const objectUrl = URL.createObjectURL(blob);
-    try {
-      await browser.downloads.download({
-        url: objectUrl,
-        filename: epubFileName(record),
-        saveAs: true,
-      });
-      announce("EPUB download started.");
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-    }
+    // An anchor download needs no `downloads` permission and keeps working
+    // after the popup closes, unlike a saveAs dialog over a popup-owned blob.
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = epubFileName(record);
+    link.click();
+    announce("EPUB download started.");
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
   } catch (error) {
     logger.error("EPUB export failed:", error);
     if (isStorageStopped()) return;
