@@ -7,6 +7,8 @@ A browser extension for saving articles to your favorite read-it-later service, 
 - Save articles with a single click
 - Keyboard shortcuts: `Alt+Shift+P` opens the popup, `Alt+Shift+S` saves or removes the current page (customizable under Manage Extension Shortcuts)
 - Browser action for quick access to your saved articles
+- Download an EPUB of one saved article or a selection with local copies
+- [Send to Kindle through Gmail](kindle/README.md) with the optional Windows x64 helper for Opera
 - Dark mode support
 - Page action for saving the current page
 - Background sync to keep your article list up-to-date
@@ -66,6 +68,12 @@ Releases also attach both as signed `.crx` files that update themselves. To inst
 3. Open each file in the browser, or drag it onto `chrome://extensions`.
 
 After that, the browser updates Pouch from the release's `updates.xml` and Quick Actions from `updates-quick.xml`.
+
+### Send to Kindle for Opera on Windows
+
+Run `bun run package:kindle` with Bun, `zip` and Go 1.26 or newer. This builds Chromium and cross-compiles the standalone Windows helper. Extract `dist/packages/pouch-kindle-windows-x64-<version>.zip` and follow the [setup instructions](kindle/README.md) to load `pouch/` in Opera, connect a Google OAuth Desktop app and approve the sender in Amazon. The regular extension builds work without Go.
+
+Run `go test ./...` from `kindle/` to exercise the helper with simulated Google responses, including the loopback sign-in and MIME upload. On Windows this also tests DPAPI with a temporary registry key. The extension tests run with `bun run test`.
 
 ## Development
 

@@ -73,6 +73,45 @@
         <button id="test-connection">Test Connection</button>
         <div id="status" class="status" role="status"></div>
       </div>
+
+      <section id="kindle" hidden aria-labelledby="kindle-heading">
+        <h2 id="kindle-heading">Send to Kindle</h2>
+        <p>
+          Send a saved article or selection as one EPUB through Gmail. Install the Pouch Kindle
+          helper for Windows first. Connecting opens Google in your default browser.
+        </p>
+        <p>
+          Pouch asks for your Google email address and permission to send mail. Add the connected
+          address to Amazon’s Approved Personal Document E-mail List in
+          <a
+            href="https://www.amazon.com/sendtokindle/email"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Send to Kindle settings</a
+          >.
+        </p>
+        <div class="form-group">
+          <label for="kindle-address">Send to Kindle email address</label>
+          <input
+            type="email"
+            id="kindle-address"
+            placeholder="reader@kindle.com"
+            maxlength="75"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+        </div>
+        <div class="form-actions">
+          <button type="button" class="primary" id="enable-helper" hidden>
+            Enable Windows helper
+          </button>
+          <button type="button" id="reload-pouch" hidden>Reload Pouch</button>
+          <button type="button" class="primary" id="connect-gmail" disabled>Connect Gmail</button>
+          <button type="button" id="disconnect-gmail" hidden>Disconnect</button>
+        </div>
+        <p id="kindle-status" role="status"></p>
+      </section>
     </main>
     <script src="options.ts" type="module"></script>
   </body>

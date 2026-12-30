@@ -159,10 +159,15 @@ body {
 
   button {
     min-height: 34px;
+    padding-inline: 5px;
+  }
+
+  #download-collection,
+  #send-collection {
+    flex: 1;
   }
 
   #download-collection {
-    flex: 1;
     background-color: light-dark(#3f51b5, #9fa8da);
     color: light-dark(white, #151931);
     font-weight: 600;
@@ -171,6 +176,14 @@ body {
       filter: brightness(1.09);
     }
   }
+}
+
+#kindle-status {
+  color: var(--text-color);
+  background-color: var(--surface-hover-color);
+  padding: 8px 12px;
+  font-size: 0.78rem;
+  flex-shrink: 0;
 }
 
 #save-page-button.saved {
@@ -404,7 +417,9 @@ label.article {
   }
 }
 
-.epub-button {
+.epub-button,
+.kindle-button {
+  margin-right: 4px;
   background: transparent;
   border: 1px solid var(--subtle-border-color);
   color: var(--secondary-color);

@@ -138,7 +138,7 @@ function httpUrl(value: string, base?: string): string | undefined {
 
 // An EPUB may link to an external image, but cannot load it as an img resource.
 // Relative links (including fragment links to IDs removed above) belong to the site.
-function linkCollectionResources(root: HTMLElement, articleUrl: string): void {
+function linkExternalResources(root: HTMLElement, articleUrl: string): void {
   for (const link of root.querySelectorAll("a[href]")) {
     const href = httpUrl(link.getAttribute("href") ?? "", articleUrl);
     if (href) link.setAttribute("href", href);
@@ -182,7 +182,7 @@ function toXhtmlFragmentDom(html: string, articleUrl?: string): string | undefin
     }
     cleanAttributes(el);
   }
-  if (articleUrl !== undefined) linkCollectionResources(root, articleUrl);
+  if (articleUrl !== undefined) linkExternalResources(root, articleUrl);
   const textWalker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
   while (textWalker.nextNode()) texts.push(textWalker.currentNode as Text);
@@ -218,8 +218,8 @@ const VOID_CLOSE = new RegExp(`</(?:${VOID_TAGS})\\s*>`, "gi");
 
 /** Converts sanitized article HTML into an XHTML fragment. */
 function toXhtmlFragment(html: string, text: string, articleUrl?: string): string {
-  // Collections need a DOM to resolve links and validate every chapter. Fall
-  // back to the capture's plain text if either step is unavailable.
+  // Collections and Kindle attachments need a DOM to resolve links and validate
+  // every chapter. Fall back to plain text if either step is unavailable.
   if (typeof DOMParser !== "undefined" || articleUrl !== undefined) {
     return toXhtmlFragmentDom(html, articleUrl)?.trim() || `<p>${escapeXml(text)}</p>`;
   }
@@ -337,7 +337,11 @@ function publicationDate(value?: string): string {
   return `<p class="date">${label}</p>`;
 }
 
-function buildChapter(record: StoredArticleContent, number?: number): Chapter {
+function buildChapter(
+  record: StoredArticleContent,
+  linkResources: boolean,
+  number?: number,
+): Chapter {
   const id = number === undefined ? "chapter" : `chapter-${String(number).padStart(3, "0")}`;
   const title = record.title?.replace(XML_ILLEGAL_CHARS, "").trim() || record.url;
   const lang =
@@ -350,11 +354,7 @@ function buildChapter(record: StoredArticleContent, number?: number): Chapter {
     record.siteName ? `<p class="site">${escapeXml(record.siteName)}</p>` : "",
     source ? `<p class="source"><a href="${escapeAttr(source)}">Source</a></p>` : "",
   ].join("");
-  const body = toXhtmlFragment(
-    record.html,
-    record.text,
-    number === undefined ? undefined : record.url,
-  );
+  const body = toXhtmlFragment(record.html, record.text, linkResources ? record.url : undefined);
   const chapterBody = `<h1>${escapeXml(title)}</h1>${meta}<div class="article">${body}</div>`;
   return { id, href: `${id}.xhtml`, title, lang, xhtml: XHTML_TEMPLATE(lang, title, chapterBody) };
 }
@@ -369,8 +369,11 @@ function packageEpub(publication: Publication): Uint8Array<ArrayBuffer> {
   ]);
 }
 
-export function buildEpub(record: StoredArticleContent): Uint8Array<ArrayBuffer> {
-  const chapter = buildChapter(record);
+export function buildEpub(
+  record: StoredArticleContent,
+  { linkResources = false } = {},
+): Uint8Array<ArrayBuffer> {
+  const chapter = buildChapter(record, linkResources);
   return packageEpub({
     uid: `urn:pouch:article:${encodeURIComponent(record.url).slice(0, 200)}`,
     title: chapter.title,
@@ -395,7 +398,7 @@ export function buildEpubCollection(
   options: { title: string; createdAt: Date },
 ): Uint8Array<ArrayBuffer> {
   if (!records.length) throw new Error("Select at least one article to export.");
-  const chapters = records.map((record, index) => buildChapter(record, index + 1));
+  const chapters = records.map((record, index) => buildChapter(record, true, index + 1));
   return packageEpub({
     uid: `urn:uuid:${crypto.randomUUID()}`,
     title: options.title,
