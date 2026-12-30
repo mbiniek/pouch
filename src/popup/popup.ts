@@ -8,8 +8,15 @@ import "../utils/chromium";
 import type { Article } from "../types/common";
 import { logger } from "../utils/logger";
 import { isPopupPreview, POPUP_PAGE_SIZE, POPUP_PREVIEW_KEY } from "../utils/popup-preview";
-import { findStoredContent, listStoredContentKeys } from "../utils/content-store";
+import {
+  checkContentOwner,
+  ContentOwnerChanged,
+  listStoredContentKeys,
+  readExportContent,
+} from "../utils/content-store";
 import { buildEpub, epubFileName } from "../utils/epub";
+import { articleContentUrls, articleHasEpub, EpubSelection } from "./epub-selection";
+import { downloadEpub, prepareEpubCollection } from "./epub-export";
 
 const searchInput = document.getElementById("search") as HTMLInputElement | null;
 const articlesContainer = document.getElementById("articles");
@@ -21,6 +28,15 @@ const savePageButton = document.getElementById("save-page-button") as HTMLButton
 const articleListContainer = document.getElementById("article-list");
 const emptyMessage = document.getElementById("empty-message");
 const noResultsMessage = document.getElementById("no-results-message");
+const selectArticlesButton = document.getElementById("select-articles");
+const selectionBar = document.getElementById("selection-bar");
+const selectionFooter = document.getElementById("selection-footer");
+const selectionCount = document.getElementById("selection-count");
+const selectResultsButton = document.getElementById("select-results") as HTMLButtonElement | null;
+const clearSelectionButton = document.getElementById("clear-selection") as HTMLButtonElement | null;
+const downloadCollectionButton = document.getElementById(
+  "download-collection",
+) as HTMLButtonElement | null;
 
 let currentTab: browser.tabs.Tab | undefined;
 let savedArticleForCurrentPage: Article | undefined;
@@ -46,6 +62,9 @@ let cachedHaystacks: string[] | undefined;
 let pendingSaveStatuses: Record<string, { needsAttention: boolean; lastError?: string }> = {};
 /** URLs with a stored readable copy; only populated for backends that keep content locally. */
 let epubUrlSet: Set<string> | undefined;
+let epubOwner: string | undefined;
+let selection: EpubSelection | undefined;
+let accountVersion = 0;
 let normalizeOnCompare = false;
 let listenersBound = false;
 let localPendingSeq = 0;
@@ -57,6 +76,7 @@ interface PopupStateResponse {
   articles?: Article[];
   /** URLs (any variant) that have a locally stored readable copy, for EPUB export. */
   epubUrls?: string[];
+  epubOwner?: string;
   savedArticle?: Article;
   pendingSaves?: Record<string, { needsAttention: boolean; lastError?: string }>;
   /** Why sync keeps failing, if the user should know. */
@@ -97,6 +117,14 @@ function bindStaticListeners(): void {
   document.body.addEventListener("click", handleBodyClick);
   searchInput?.addEventListener("input", handleSearch);
   pageSelect?.addEventListener("change", handlePageSelect);
+  browser.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== "sync") return;
+    // Firefox may report keys whose values did not change.
+    const changed = [changes.backend, changes.apiConfig].some(
+      (change) => change && JSON.stringify(change.oldValue) !== JSON.stringify(change.newValue),
+    );
+    if (changed) invalidateEpubAccount();
+  });
   browser.runtime.onMessage.addListener(
     (
       message: unknown,
@@ -133,16 +161,6 @@ function sortArticlesDesc(articles: Article[]): Article[] {
     if (b.created_at < a.created_at) return -1;
     return 0;
   });
-}
-
-function articleContentUrls(article: Article): string[] {
-  return [article.url, article.givenUrl, article.canonicalUrl, article.canonicalGivenUrl].filter(
-    (u): u is string => typeof u === "string" && u.length > 0,
-  );
-}
-
-function articleHasEpub(article: Article): boolean {
-  return articleContentUrls(article).some((u) => epubUrlSet?.has(u));
 }
 
 function findMatchingArticleInCache(url: string): Article | undefined {
@@ -226,7 +244,53 @@ function renderFromLocalCache(): void {
   totalPages = pages || 1;
   const start = (safePage - 1) * itemsPerPage;
   const slice = filtered.slice(start, start + itemsPerPage);
+  renderSelectionControls();
   displayArticles(slice);
+}
+
+function renderSelectionControls(): void {
+  if (isStorageStopped()) return;
+  if (selectArticlesButton)
+    selectArticlesButton.hidden = !epubOwner || !cachedArticles?.length || !!selection;
+  if (savePageButton) savePageButton.hidden = !!selection;
+  if (selectionBar) selectionBar.hidden = !selection;
+  if (selectionFooter) selectionFooter.hidden = !selection;
+  if (!selection) return;
+  const { size, exporting } = selection;
+  if (selectionCount) selectionCount.textContent = `${size} selected`;
+  if (selectResultsButton) selectResultsButton.disabled = exporting;
+  if (clearSelectionButton) clearSelectionButton.disabled = exporting || !size;
+  if (downloadCollectionButton) {
+    downloadCollectionButton.textContent = exporting
+      ? "Preparing EPUB…"
+      : `Download EPUB (${size})`;
+    downloadCollectionButton.disabled = exporting || !size;
+    downloadCollectionButton.setAttribute("aria-busy", String(exporting));
+  }
+}
+
+function closeSelection(): void {
+  selection = undefined;
+  renderFromLocalCache();
+  selectArticlesButton?.focus();
+}
+
+function invalidateEpubAccount(): void {
+  accountVersion++;
+  const wasSelecting = !!selection;
+  selection = undefined;
+  epubOwner = undefined;
+  epubUrlSet = undefined;
+  renderFromLocalCache();
+  if (wasSelecting && !isStorageStopped()) {
+    showRollbackBanner("Account changed. Selection cleared.");
+  }
+}
+
+function applyEpubSnapshot(response: PopupStateResponse): void {
+  if (selection && selection.owner !== response.epubOwner) invalidateEpubAccount();
+  epubOwner = response.epubOwner;
+  epubUrlSet = response.epubUrls ? new Set(response.epubUrls) : undefined;
 }
 
 // Content lands in IndexedDB during admitSave, before the remote save
@@ -249,13 +313,14 @@ function handleCacheUpdated(message: CacheUpdatedMessage): void {
   if (isStorageStopped() || !cachedArticles || !message.event) return;
   const { event } = message;
   if (event.type === "reconciledSave") {
+    selection?.reconcile(event.optimisticId, event.article);
     const hadBadge = event.optimisticId in pendingSaveStatuses;
     delete pendingSaveStatuses[event.optimisticId];
     const idx = cachedArticles.findIndex((a) => String(a.id) === event.optimisticId);
     if (idx >= 0) {
       cachedArticles[idx] = event.article;
       invalidateHaystacks();
-      if (hadBadge) {
+      if (hadBadge || selection || articleHasEpub(event.article, epubUrlSet)) {
         renderFromLocalCache();
       } else {
         const btn = articlesContainer?.querySelector<HTMLButtonElement>(
@@ -386,11 +451,13 @@ function showRollbackBanner(message: string, showSettingsLink = false): void {
   } else {
     articleListContainer.appendChild(banner);
   }
+  articleListContainer.scrollTop = 0;
   errorBannerEl = banner;
 }
 
 async function refreshLocalSnapshot(): Promise<void> {
   if (isStorageStopped()) return;
+  const version = accountVersion;
   const url = currentTab?.url?.trim();
   const validUrl = url && isValidHttpUrl(url) ? url : undefined;
   try {
@@ -398,10 +465,10 @@ async function refreshLocalSnapshot(): Promise<void> {
       type: "getPopupState",
       payload: validUrl ? { url: validUrl } : {},
     })) as PopupStateResponse | undefined;
-    if (showStorageDiagnostic(response) || isStorageStopped()) return;
+    if (showStorageDiagnostic(response) || isStorageStopped() || version !== accountVersion) return;
     if (response && Array.isArray(response.articles)) {
+      applyEpubSnapshot(response);
       cachedArticles = response.articles;
-      epubUrlSet = response.epubUrls ? new Set(response.epubUrls) : undefined;
       pendingSaveStatuses = response.pendingSaves ?? {};
       invalidateHaystacks();
       normalizeOnCompare = response.normalizeOnCompare === true;
@@ -445,6 +512,9 @@ async function initializePopup(): Promise<void> {
     listIsPreview = false;
     pendingSaveStatuses = {};
     epubUrlSet = undefined;
+    epubOwner = undefined;
+    selection = undefined;
+    renderSelectionControls();
     invalidateHaystacks();
     renderedTotalPages = -1;
     currentPage = 1;
@@ -460,6 +530,7 @@ async function initializePopup(): Promise<void> {
     logger.debug("Initializing popup...");
 
     // Start tab query and single-IPC bootstrap in parallel so popup opens in one RTT.
+    const version = accountVersion;
     const tabsPromise = browser.tabs.query({
       active: true,
       currentWindow: true,
@@ -475,6 +546,7 @@ async function initializePopup(): Promise<void> {
     const [tabs, bootstrap] = await Promise.all([tabsPromise, bootstrapPromise]);
     if (isStorageStopped()) return;
     currentTab = tabs[0];
+    if (version !== accountVersion) return await refreshLocalSnapshot();
 
     if (
       bootstrap &&
@@ -486,7 +558,7 @@ async function initializePopup(): Promise<void> {
     // Fast local-cache path: single IPC returned sorted articles + healthy diagnostic.
     if (bootstrap && Array.isArray(bootstrap.articles) && !bootstrap.error) {
       cachedArticles = bootstrap.articles;
-      epubUrlSet = bootstrap.epubUrls ? new Set(bootstrap.epubUrls) : undefined;
+      applyEpubSnapshot(bootstrap);
       pendingSaveStatuses = bootstrap.pendingSaves ?? {};
       normalizeOnCompare = bootstrap.normalizeOnCompare === true;
       renderFromLocalCache();
@@ -721,6 +793,40 @@ function handleBodyClick(event: MouseEvent): void {
     return;
   }
 
+  if (target.id === "select-articles") {
+    if (isStorageStopped() || listIsPreview || !cachedArticles || !epubOwner || selection) return;
+    disarmDeleteButton();
+    selection = new EpubSelection(epubOwner);
+    renderFromLocalCache();
+    selectResultsButton?.focus();
+    announce("Select articles for one EPUB.");
+    return;
+  }
+  if (selection && !isStorageStopped()) {
+    if (target.id === "cancel-selection") {
+      closeSelection();
+      announce("Selection cancelled.");
+      return;
+    }
+    if (target.id === "download-collection") {
+      void handleCollectionExport(selection);
+      return;
+    }
+    if (target.id === "select-results" || target.id === "clear-selection") {
+      if (selection.exporting || !epubUrlSet) return;
+      if (target.id === "select-results") {
+        const term = (searchInput?.value || "").trim().toLowerCase();
+        selection.addResults(getFilteredCachedArticles(term), epubUrlSet);
+      } else {
+        selection.clear();
+        selectResultsButton?.focus();
+      }
+      renderFromLocalCache();
+      announce(`${selection.size} selected.`);
+      return;
+    }
+  }
+
   const deleteButton = target.classList.contains("delete-button")
     ? (target as HTMLButtonElement)
     : target.closest<HTMLButtonElement>(".delete-button");
@@ -925,34 +1031,78 @@ async function handleDeleteArticle(button: HTMLButtonElement): Promise<void> {
 }
 
 async function handleEpubExport(button: HTMLButtonElement): Promise<void> {
-  if (isStorageStopped() || listIsPreview) return;
+  if (isStorageStopped() || listIsPreview || !epubOwner || selection || button.disabled) return;
   const articleIdStr = button.dataset.articleId;
   const article = cachedArticles?.find((a) => String(a.id) === articleIdStr);
   if (!article) return;
+  const owner = epubOwner;
+  const version = accountVersion;
   button.disabled = true;
   try {
-    const record = await findStoredContent(articleContentUrls(article));
+    const [record] = await readExportContent(owner, [articleContentUrls(article)]);
+    if (isStorageStopped() || version !== accountVersion) return;
     if (!record) {
       showRollbackBanner("No local copy of this article is stored.");
       return;
     }
     const bytes = buildEpub(record);
-    const blob = new Blob([new Uint8Array(bytes)], { type: "application/epub+zip" });
-    const objectUrl = URL.createObjectURL(blob);
-    // An anchor download needs no `downloads` permission and keeps working
-    // after the popup closes, unlike a saveAs dialog over a popup-owned blob.
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = epubFileName(record);
-    link.click();
+    await checkContentOwner(owner);
+    if (isStorageStopped() || version !== accountVersion || owner !== epubOwner) return;
+    downloadEpub(bytes, epubFileName(record));
     announce("EPUB download started.");
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
   } catch (error) {
+    if (isStorageStopped() || version !== accountVersion) return;
+    if (error instanceof ContentOwnerChanged) {
+      invalidateEpubAccount();
+      return;
+    }
     logger.error("EPUB export failed:", error);
-    if (isStorageStopped()) return;
     showRollbackBanner("Could not export this article as EPUB.");
   } finally {
-    button.disabled = false;
+    button.disabled = isStorageStopped();
+  }
+}
+
+async function handleCollectionExport(current: EpubSelection): Promise<void> {
+  if (!cachedArticles || current.exporting || !current.size || listIsPreview) return;
+  current.exporting = true;
+  dismissErrorBanner();
+  renderFromLocalCache();
+  announce("Preparing EPUB.");
+  try {
+    const result = await prepareEpubCollection(current, cachedArticles);
+    // Cancel, account changes and a new selection all invalidate this export.
+    if (selection !== current || isStorageStopped()) return;
+    if ("missing" in result) {
+      for (const article of result.missing) current.set(article, false);
+      for (const url of result.unavailableUrls) epubUrlSet?.delete(url);
+      const titles = result.missing.map((a) => forDisplay(a.title || a.url)).join("; ");
+      showRollbackBanner(
+        `No EPUB downloaded. Removed unavailable articles from selection: ${titles}`,
+      );
+      return;
+    }
+    downloadEpub(result.bytes, result.fileName);
+    closeSelection();
+    announce("EPUB download started.");
+  } catch (error) {
+    if (selection !== current || isStorageStopped()) return;
+    if (error instanceof ContentOwnerChanged) {
+      invalidateEpubAccount();
+      return;
+    }
+    logger.error("EPUB collection export failed:", error);
+    showRollbackBanner(
+      error instanceof RangeError
+        ? "Could not build this EPUB. Try selecting fewer articles."
+        : "Could not export the selected articles. Please try again.",
+    );
+  } finally {
+    if (selection === current && !isStorageStopped()) {
+      current.exporting = false;
+      renderFromLocalCache();
+      (current.size ? downloadCollectionButton : selectResultsButton)?.focus();
+    }
   }
 }
 
@@ -1044,25 +1194,50 @@ function createArticleElement(article: Article): HTMLElement {
     logger.warn("Invalid article ID:", article);
     throw new Error("Article ID is required and must be a non-negative integer");
   }
-  const articleElement = document.createElement("div");
+  const articleElement = document.createElement(selection ? "label" : "div");
   articleElement.className = "article";
-  const contentWrapper = document.createElement("a");
-  contentWrapper.className = "article-content";
-  // The server controls this url. Linked from an extension page, a data: url would
-  // escape the browser's block on pages opening them as top-level documents.
-  if (isValidHttpUrl(article.url)) {
-    contentWrapper.href = article.url;
+  const available = articleHasEpub(article, epubUrlSet);
+  let contentWrapper: HTMLElement;
+  if (selection) {
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "epub-checkbox";
+    checkbox.checked = selection.has(article);
+    checkbox.disabled = !available || selection.exporting;
+    checkbox.setAttribute("aria-label", `Select ${forDisplay(article.title || article.url)}`);
+    if (!available) checkbox.setAttribute("aria-description", "No saved article content");
+    checkbox.addEventListener("change", () => {
+      if (!selection || selection.exporting || checkbox.disabled || isStorageStopped()) return;
+      selection.set(article, checkbox.checked);
+      renderSelectionControls();
+      announce(`${selection.size} selected.`);
+    });
+    articleElement.appendChild(checkbox);
+    contentWrapper = document.createElement("span");
   } else {
-    logger.warn("Not linking non-http(s) article URL:", article.url);
+    const link = document.createElement("a");
+    // The server controls this url. Extension pages must not open data: URLs.
+    if (isValidHttpUrl(article.url)) link.href = article.url;
+    else logger.warn("Not linking non-http(s) article URL:", article.url);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    contentWrapper = link;
   }
-  contentWrapper.target = "_blank";
-  contentWrapper.rel = "noopener noreferrer";
-  const titleElement = document.createElement("h3");
+  contentWrapper.className = "article-content";
+  const titleElement = document.createElement(selection ? "span" : "h3");
+  if (selection) titleElement.className = "selection-title";
   titleElement.textContent = forDisplay(article.title || "");
   contentWrapper.appendChild(titleElement);
-  const urlElement = document.createElement("p");
+  const urlElement = document.createElement(selection ? "span" : "p");
+  if (selection) urlElement.className = "selection-url";
   urlElement.textContent = forDisplay(article.url);
   contentWrapper.appendChild(urlElement);
+  if (selection && !available) {
+    const reason = document.createElement("span");
+    reason.className = "selection-unavailable";
+    reason.textContent = "No saved article content";
+    contentWrapper.appendChild(reason);
+  }
   articleElement.appendChild(contentWrapper);
   const pendingStatus = pendingSaveStatuses[String(article.id)];
   if (pendingStatus) {
@@ -1076,7 +1251,8 @@ function createArticleElement(article: Article): HTMLElement {
       : "Saved locally — will sync automatically";
     articleElement.appendChild(badge);
   }
-  if (articleHasEpub(article)) {
+  if (selection) return articleElement;
+  if (available) {
     const epubButton = document.createElement("button");
     epubButton.textContent = "EPUB";
     epubButton.className = "epub-button";
@@ -1229,6 +1405,7 @@ async function handleSavePageClick(): Promise<void> {
         return;
       }
       if (bgArticle && cachedArticles) {
+        selection?.reconcile(localId, bgArticle);
         const idx = cachedArticles.findIndex((a) => String(a.id) === localId);
         if (idx >= 0) {
           cachedArticles[idx] = bgArticle;
@@ -1241,6 +1418,7 @@ async function handleSavePageClick(): Promise<void> {
           `.delete-button[data-article-id="${localId}"]`,
         );
         if (btn) btn.dataset.articleId = String(bgArticle.id);
+        if (selection || articleHasEpub(bgArticle, epubUrlSet)) renderFromLocalCache();
       }
     } catch (error) {
       pendingLocalSaves.delete(localId);

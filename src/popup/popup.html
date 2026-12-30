@@ -16,6 +16,7 @@
       <button id="settings-button" title="Settings" aria-label="Settings">&#x2699;</button>
       <label for="search" class="visually-hidden">Search articles</label>
       <input type="text" id="search" placeholder="Search articles..." autocomplete="off" />
+      <button id="select-articles" hidden>Select articles</button>
       <button
         id="save-page-button"
         title="Save current page"
@@ -25,6 +26,17 @@
         +
       </button>
     </header>
+    <div
+      id="selection-bar"
+      class="selection-actions"
+      role="group"
+      aria-label="Article selection"
+      hidden
+    >
+      <span id="selection-count">0 selected</span>
+      <button id="select-results">Select all results</button>
+      <button id="clear-selection" disabled>Clear selection</button>
+    </div>
     <main id="article-list" class="article-list">
       <div id="empty-message" class="empty-state" role="status" style="display: none">
         No articles yet. Save the page you're on with the + button, or
@@ -42,6 +54,10 @@
       <span id="page-info">of 1</span>
       <button id="next-page" aria-label="Next page">→</button>
     </nav>
+    <footer id="selection-footer" class="selection-actions" hidden>
+      <button id="cancel-selection">Cancel</button>
+      <button id="download-collection" disabled>Download EPUB (0)</button>
+    </footer>
     <div id="sr-live" class="visually-hidden" role="status" aria-live="polite"></div>
     <script type="module" src="./popup.js"></script>
   </body>
