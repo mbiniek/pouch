@@ -25,8 +25,14 @@ import {
   storageShutdownSignal,
   type RemoteOutcome,
 } from "../utils/fatal-storage";
-import type { Article } from "../types/common";
+import type { Article, ArticleContent } from "../types/common";
 import { getReadyAdapter } from "../utils/adapter-factory";
+import {
+  backendAcceptsContentUpload,
+  backendKeepsLocalContent,
+  backendNeedsContentCapture,
+} from "../utils/content-policy";
+import { deleteStoredContent, findStoredContent, putStoredContent } from "../utils/content-store";
 import { logger } from "../utils/logger";
 import { POPUP_PREVIEW_KEY, newestArticles, type PopupPreview } from "../utils/popup-preview";
 import type { Settings } from "../utils/settings";
@@ -45,6 +51,14 @@ type Mutation = { type: "save"; article: Article } | { type: "delete"; id: numbe
 type Remote = [outcome: RemoteOutcome, operation: string];
 type Synced = { items: Article[]; total: number; syncResult: SyncResult };
 type LocalError = BrowserFailure | ConfigurationFailure | FatalStorageFailure;
+
+/** Every URL a saved article may be looked up by, for local content lookup/cleanup. */
+const articleContentUrls = (article: Article | undefined): string[] =>
+  article
+    ? [article.url, article.canonicalUrl, article.canonicalGivenUrl, article.givenUrl].filter(
+        (u): u is string => typeof u === "string" && u.length > 0,
+      )
+    : [];
 
 export interface RetryConfig {
   /** Fast in-memory retries for an initial save attempt before deferring to the durable outbox. */
@@ -763,12 +777,18 @@ export class ArticlesRepository {
                 if (account.retired || pending.cancelledByDelete) {
                   return undefined;
                 }
-                const saving =
+                const base =
                   account.settings.backend === "bookmarks" &&
                   (entry.reconcileFirst || entry.attempts > 0)
                     ? { ...entry.saving, bookmarkFolderId: entry.saving.bookmarkFolderId ?? null }
                     : entry.saving;
-                return yield* api.saveArticle(saving);
+                const content = backendAcceptsContentUpload(account.settings.backend)
+                  ? yield* this.findSaveContent([
+                      entry.saving.url,
+                      ...articleContentUrls(entry.article),
+                    ])
+                  : undefined;
+                return yield* api.saveArticle(content ? { ...base, content } : base);
               }),
             {
               maxRetries: options?.maxRetries ?? this.retryConfig.maxRetries,
@@ -783,6 +803,9 @@ export class ArticlesRepository {
           const savedArticle = remoteResult.success;
           if (!savedArticle) return; // Cancelled before submission.
           reportRemoteOutcome("save", "succeeded");
+          if (!backendKeepsLocalContent(account.settings.backend)) {
+            yield* this.forgetContent([entry.saving.url, ...articleContentUrls(entry.article)]);
+          }
 
           if (pending.cancelledByDelete) {
             if (savedArticle.reused) return;
@@ -1080,6 +1103,18 @@ export class ArticlesRepository {
     };
     account.optimisticSaves.set(optimisticId, pending);
 
+    // Captured article content lives in IndexedDB, not the outbox: it is far too
+    // large for storage.local and must survive retries and restarts. The body is
+    // stored once; the URL variants a saved article can be found by become small
+    // alias records, so no orphan copies survive deletion.
+    if (article.content) {
+      yield* this.storeCapturedContent(
+        account,
+        [urlToSave, ...(canonicalUrl ? [canonicalUrl] : [])],
+        article.content,
+      );
+    }
+
     // Atomic write-through commit of both articles and durable outbox BEFORE remote submission.
     yield* this.commit(
       account,
@@ -1134,6 +1169,9 @@ export class ArticlesRepository {
   ): Effect.fn.Return<OptimisticDeleteResult, LocalError> {
     const id = account.reconciledIds.get(String(rawId)) ?? rawId;
     const idStr = String(id);
+    // Content captured after this instant belongs to a later re-save, not this delete.
+    const deletedAt = new Date().toISOString();
+    const keepRule = { notAfter: deletedAt };
 
     // Case 1: Deleting an in-flight optimistic save (still submitting remotely).
     const pendingSave = account.optimisticSaves.get(idStr);
@@ -1147,6 +1185,7 @@ export class ArticlesRepository {
         (outbox) => outbox.delete(idStr),
       );
       this.emitChange({ type: "optimisticDelete", id: idStr, article: pendingSave.article });
+      yield* this.forgetContent(articleContentUrls(pendingSave.article), keepRule);
       return { success: true as const, id, optimistic: true, done: Effect.void };
     }
 
@@ -1162,6 +1201,10 @@ export class ArticlesRepository {
         (nextOutbox) => nextOutbox.delete(idStr),
       );
       this.emitChange({ type: "optimisticDelete", id: idStr, article: queuedSave.article });
+      yield* this.forgetContent(
+        [queuedSave.saving.url, ...articleContentUrls(queuedSave.article)],
+        keepRule,
+      );
       return { success: true as const, id, optimistic: true, done: Effect.void };
     }
 
@@ -1220,6 +1263,7 @@ export class ArticlesRepository {
 
         if (remoteResult._tag === "Success") {
           reportRemoteOutcome("delete", "succeeded");
+          yield* this.forgetContent(articleContentUrls(existingArticle), keepRule);
           if (account.sync.running) {
             account.pending.push({ type: "delete", id });
           }
@@ -1245,8 +1289,10 @@ export class ArticlesRepository {
             verified._tag === "Success" &&
             verified.success.syncResult.mode === "overwrite" &&
             !verified.success.items.some((a) => String(a.id) === idStr)
-          )
+          ) {
+            yield* this.forgetContent(articleContentUrls(existingArticle), keepRule);
             return;
+          }
         }
         logger.warn("Remote delete failed after retries, rolling back optimistic removal:", error);
         if (existingArticle) {
@@ -1315,16 +1361,28 @@ export class ArticlesRepository {
       }
     }
     const api = yield* this.adapter(account);
+    const urlToSave = account.settings.normalizeOnSave ? canonicalUrl : article.url;
+    const contentKeys = [urlToSave, canonicalUrl];
+    if (article.content) {
+      yield* this.storeCapturedContent(account, contentKeys, article.content);
+    }
+    const content = backendAcceptsContentUpload(account.settings.backend)
+      ? yield* this.findSaveContent(contentKeys)
+      : undefined;
     // Browser mutations cannot be cancelled after submission; commit and bookkeeping must finish together.
     return yield* Effect.gen({ self: this }, function* () {
       const savedArticle = yield* api.saveArticle({
-        url: account.settings.normalizeOnSave ? canonicalUrl : article.url,
+        url: urlToSave,
         title: article.title,
         ...(article.resolveFinalUrl !== undefined
           ? { resolveFinalUrl: article.resolveFinalUrl }
           : {}),
+        ...(content ? { content } : {}),
       });
       reportRemoteOutcome("save", "succeeded");
+      if (!backendKeepsLocalContent(account.settings.backend)) {
+        yield* this.forgetContent(contentKeys);
+      }
       const savedCanonicalUrl =
         savedArticle.url === article.url || savedArticle.url === canonicalUrl
           ? canonicalUrl
@@ -1351,9 +1409,12 @@ export class ArticlesRepository {
   ) {
     const account = yield* this.active();
     const api = yield* this.adapter(account);
+    const doomed = account.articles?.find((a) => String(a.id) === String(id));
+    const deletedAt = new Date().toISOString();
     return yield* Effect.gen({ self: this }, function* () {
       yield* api.deleteArticle(id);
       reportRemoteOutcome("delete", "succeeded");
+      yield* this.forgetContent(articleContentUrls(doomed), { notAfter: deletedAt });
       yield* this.commit(account, ["succeeded", "delete"], { type: "delete", id });
       return { success: true, id };
     }).pipe(Effect.uninterruptible);
@@ -1692,7 +1753,12 @@ export class ArticlesRepository {
         return article;
       });
 
-      const reconciledDuringSync: { optimisticId: string; article: Article }[] = [];
+      const reconciledDuringSync: {
+        optimisticId: string;
+        article: Article;
+        contentUrls: string[];
+      }[] = [];
+      const removedBySync: Article[] = [];
       yield* this.commit(
         account,
         ["succeeded", "sync"],
@@ -1722,7 +1788,15 @@ export class ArticlesRepository {
                 syncResult.outsideHome?.find((a) => a.url === entry.article.url);
               if (moved) {
                 next = next.filter((a) => String(a.id) !== entry.optimisticId);
-                reconciledDuringSync.push({ optimisticId: entry.optimisticId, article: moved });
+                reconciledDuringSync.push({
+                  optimisticId: entry.optimisticId,
+                  article: moved,
+                  contentUrls: [
+                    entry.saving.url,
+                    ...articleContentUrls(entry.article),
+                    ...articleContentUrls(moved),
+                  ],
+                });
                 continue;
               }
               const match = next.find(
@@ -1737,13 +1811,36 @@ export class ArticlesRepository {
                         a.canonicalGivenUrl === entry.article.canonicalUrl))),
               );
               if (match && !isOptimisticId(match.id)) {
-                reconciledDuringSync.push({ optimisticId: entry.optimisticId, article: match });
+                reconciledDuringSync.push({
+                  optimisticId: entry.optimisticId,
+                  article: match,
+                  contentUrls: [
+                    entry.saving.url,
+                    ...articleContentUrls(entry.article),
+                    ...articleContentUrls(match),
+                  ],
+                });
               } else {
                 next = yield* this.apply(account, next, {
                   type: "save",
                   article: entry.article,
                 });
               }
+            }
+            // An article counts as removed only when neither its id nor any of
+            // its URL variants survive: reconciliation replaces optimistic ids
+            // with real ones, and a changed id with the same URL is still the
+            // same saved page whose capture stays useful.
+            const nextIds = new Set(next.map((a) => String(a.id)));
+            const nextUrls = new Set(next.flatMap((a) => articleContentUrls(a)));
+            const reconciledOptimisticIds = new Set(
+              reconciledDuringSync.map((r) => r.optimisticId),
+            );
+            for (const a of articles) {
+              if (isOptimisticId(a.id) || reconciledOptimisticIds.has(String(a.id))) continue;
+              if (nextIds.has(String(a.id))) continue;
+              if (articleContentUrls(a).some((u) => nextUrls.has(u))) continue;
+              removedBySync.push(a);
             }
             return next;
           }),
@@ -1767,6 +1864,17 @@ export class ArticlesRepository {
       for (const { optimisticId, article } of reconciledDuringSync) {
         account.reconciledIds.set(optimisticId, article.id);
         this.emitChange({ type: "reconciledSave", optimisticId, article });
+      }
+      // Outbox entries settled by the sync confirmed their remote save, so
+      // upload-backend captures are no longer needed. Articles the sync
+      // dropped lose their stored copy on every backend.
+      if (!backendKeepsLocalContent(account.settings.backend)) {
+        for (const { contentUrls } of reconciledDuringSync) {
+          yield* this.forgetContent(contentUrls);
+        }
+      }
+      for (const removed of removedBySync) {
+        yield* this.forgetContent(articleContentUrls(removed));
       }
       const items = yield* this.articles(account);
       this.emitChange({ type: "synced", total: items.length });
@@ -1942,6 +2050,32 @@ export class ArticlesRepository {
       }
       return byCanonical;
     });
+  }
+
+  private storeCapturedContent(
+    account: Account,
+    urls: readonly string[],
+    content: ArticleContent,
+  ): Effect.Effect<void> {
+    if (!backendNeedsContentCapture(account.settings.backend)) return Effect.void;
+    return Effect.promise(() => putStoredContent(urls, content).catch(() => {}));
+  }
+
+  private findSaveContent(
+    urls: readonly (string | undefined)[],
+  ): Effect.Effect<ArticleContent | undefined> {
+    const candidates = urls.filter((u): u is string => typeof u === "string" && u.length > 0);
+    if (candidates.length === 0) return Effect.succeed(undefined);
+    return Effect.promise(() => findStoredContent(candidates).catch(() => undefined));
+  }
+
+  private forgetContent(
+    urls: readonly (string | undefined)[],
+    options?: { notAfter?: string },
+  ): Effect.Effect<void> {
+    const candidates = urls.filter((u): u is string => typeof u === "string" && u.length > 0);
+    if (candidates.length === 0) return Effect.void;
+    return Effect.promise(() => deleteStoredContent(candidates, options).catch(() => {}));
   }
 
   private findSavedInAccount(

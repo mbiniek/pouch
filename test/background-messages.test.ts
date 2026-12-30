@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 
 const originalBrowser = Object.getOwnPropertyDescriptor(globalThis, "browser");
 
@@ -260,6 +260,19 @@ test("saveSettings and testConnection respond", async () => {
   expect(testResult).not.toBe("TIMEOUT");
 });
 
+
+test("testing draft settings never reads or changes the active content owner", async () => {
+  await import("../src/background/background.ts");
+  const store = await import("../src/utils/content-store");
+  const readOwner = spyOn(store, "getStoredContentOwner");
+  try {
+    const settings = { backend: "bookmarks", apiConfig: {}, logLevel: 3, normalizeOnSave: false, normalizeOnCompare: false };
+    expect(await sendMessage({ type: "testConnection", payload: { settings } })).toEqual({ success: true });
+    expect(readOwner).not.toHaveBeenCalled();
+  } finally {
+    readOwner.mockRestore();
+  }
+});
 
 test("runtime bookmark connection failures expose safe details and malformed requests are rejected", async () => {
   await import("../src/background/background.ts");

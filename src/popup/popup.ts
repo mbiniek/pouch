@@ -8,6 +8,8 @@ import "../utils/chromium";
 import type { Article } from "../types/common";
 import { logger } from "../utils/logger";
 import { isPopupPreview, POPUP_PAGE_SIZE, POPUP_PREVIEW_KEY } from "../utils/popup-preview";
+import { findStoredContent, listStoredContentKeys } from "../utils/content-store";
+import { buildEpub, epubFileName } from "../utils/epub";
 
 const searchInput = document.getElementById("search") as HTMLInputElement | null;
 const articlesContainer = document.getElementById("articles");
@@ -42,6 +44,8 @@ let deleteArmTimer: ReturnType<typeof setTimeout> | undefined;
 let cachedArticles: Article[] | undefined;
 let cachedHaystacks: string[] | undefined;
 let pendingSaveStatuses: Record<string, { needsAttention: boolean; lastError?: string }> = {};
+/** URLs with a stored readable copy; only populated for backends that keep content locally. */
+let epubUrlSet: Set<string> | undefined;
 let normalizeOnCompare = false;
 let listenersBound = false;
 let localPendingSeq = 0;
@@ -51,6 +55,8 @@ let errorBannerEl: HTMLElement | null = null;
 interface PopupStateResponse {
   diagnostic?: unknown;
   articles?: Article[];
+  /** URLs (any variant) that have a locally stored readable copy, for EPUB export. */
+  epubUrls?: string[];
   savedArticle?: Article;
   pendingSaves?: Record<string, { needsAttention: boolean; lastError?: string }>;
   /** Why sync keeps failing, if the user should know. */
@@ -127,6 +133,16 @@ function sortArticlesDesc(articles: Article[]): Article[] {
     if (b.created_at < a.created_at) return -1;
     return 0;
   });
+}
+
+function articleContentUrls(article: Article): string[] {
+  return [article.url, article.givenUrl, article.canonicalUrl, article.canonicalGivenUrl].filter(
+    (u): u is string => typeof u === "string" && u.length > 0,
+  );
+}
+
+function articleHasEpub(article: Article): boolean {
+  return articleContentUrls(article).some((u) => epubUrlSet?.has(u));
 }
 
 function findMatchingArticleInCache(url: string): Article | undefined {
@@ -213,6 +229,22 @@ function renderFromLocalCache(): void {
   displayArticles(slice);
 }
 
+// Content lands in IndexedDB during admitSave, before the remote save
+// confirms, so the EPUB button set is refreshed on save/delete events too.
+async function refreshEpubUrls(): Promise<void> {
+  const previous = epubUrlSet;
+  if (!previous) return;
+  try {
+    const urls = await listStoredContentKeys();
+    if (previous !== epubUrlSet) return;
+    previous.clear();
+    for (const url of urls) previous.add(url);
+    if (cachedArticles) renderFromLocalCache();
+  } catch {
+    // The button set is cosmetic; a missed refresh self-heals on reopen.
+  }
+}
+
 function handleCacheUpdated(message: CacheUpdatedMessage): void {
   if (isStorageStopped() || !cachedArticles || !message.event) return;
   const { event } = message;
@@ -248,6 +280,7 @@ function handleCacheUpdated(message: CacheUpdatedMessage): void {
       syncCurrentTabSavedFromCache();
       renderFromLocalCache();
     }
+    void refreshEpubUrls();
     return;
   }
   if (event.type === "optimisticDelete") {
@@ -260,6 +293,7 @@ function handleCacheUpdated(message: CacheUpdatedMessage): void {
       syncCurrentTabSavedFromCache();
       renderFromLocalCache();
     }
+    void refreshEpubUrls();
     return;
   }
   if (event.type === "synced") {
@@ -367,6 +401,7 @@ async function refreshLocalSnapshot(): Promise<void> {
     if (showStorageDiagnostic(response) || isStorageStopped()) return;
     if (response && Array.isArray(response.articles)) {
       cachedArticles = response.articles;
+      epubUrlSet = response.epubUrls ? new Set(response.epubUrls) : undefined;
       pendingSaveStatuses = response.pendingSaves ?? {};
       invalidateHaystacks();
       normalizeOnCompare = response.normalizeOnCompare === true;
@@ -409,6 +444,7 @@ async function initializePopup(): Promise<void> {
     listRendered = false;
     listIsPreview = false;
     pendingSaveStatuses = {};
+    epubUrlSet = undefined;
     invalidateHaystacks();
     renderedTotalPages = -1;
     currentPage = 1;
@@ -450,6 +486,7 @@ async function initializePopup(): Promise<void> {
     // Fast local-cache path: single IPC returned sorted articles + healthy diagnostic.
     if (bootstrap && Array.isArray(bootstrap.articles) && !bootstrap.error) {
       cachedArticles = bootstrap.articles;
+      epubUrlSet = bootstrap.epubUrls ? new Set(bootstrap.epubUrls) : undefined;
       pendingSaveStatuses = bootstrap.pendingSaves ?? {};
       normalizeOnCompare = bootstrap.normalizeOnCompare === true;
       renderFromLocalCache();
@@ -694,6 +731,16 @@ function handleBodyClick(event: MouseEvent): void {
     return;
   }
 
+  const epubButton = target.classList.contains("epub-button")
+    ? (target as HTMLButtonElement)
+    : target.closest<HTMLButtonElement>(".epub-button");
+  if (epubButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    void handleEpubExport(epubButton);
+    return;
+  }
+
   disarmDeleteButton();
   if (target.id === "settings-button" || target.closest("#settings-button")) {
     event.preventDefault();
@@ -877,6 +924,38 @@ async function handleDeleteArticle(button: HTMLButtonElement): Promise<void> {
   }
 }
 
+async function handleEpubExport(button: HTMLButtonElement): Promise<void> {
+  if (isStorageStopped() || listIsPreview) return;
+  const articleIdStr = button.dataset.articleId;
+  const article = cachedArticles?.find((a) => String(a.id) === articleIdStr);
+  if (!article) return;
+  button.disabled = true;
+  try {
+    const record = await findStoredContent(articleContentUrls(article));
+    if (!record) {
+      showRollbackBanner("No local copy of this article is stored.");
+      return;
+    }
+    const bytes = buildEpub(record);
+    const blob = new Blob([new Uint8Array(bytes)], { type: "application/epub+zip" });
+    const objectUrl = URL.createObjectURL(blob);
+    // An anchor download needs no `downloads` permission and keeps working
+    // after the popup closes, unlike a saveAs dialog over a popup-owned blob.
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = epubFileName(record);
+    link.click();
+    announce("EPUB download started.");
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+  } catch (error) {
+    logger.error("EPUB export failed:", error);
+    if (isStorageStopped()) return;
+    showRollbackBanner("Could not export this article as EPUB.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function changePage(offset: number): void {
   const newPage = currentPage + offset;
   if (newPage >= 1 && (totalPages === 0 || newPage <= totalPages)) {
@@ -996,6 +1075,15 @@ function createArticleElement(article: Article): HTMLElement {
       ? pendingStatus.lastError || "Saved locally — check settings to sync"
       : "Saved locally — will sync automatically";
     articleElement.appendChild(badge);
+  }
+  if (articleHasEpub(article)) {
+    const epubButton = document.createElement("button");
+    epubButton.textContent = "EPUB";
+    epubButton.className = "epub-button";
+    epubButton.title = "Download EPUB";
+    epubButton.setAttribute("aria-label", `Download EPUB of ${article.title || article.url}`);
+    epubButton.dataset.articleId = String(article.id);
+    articleElement.appendChild(epubButton);
   }
   const removeButton = document.createElement("button");
   removeButton.textContent = "×";

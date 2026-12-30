@@ -220,12 +220,12 @@ async function handleSaveSettings(): Promise<void> {
       typeof response.confirmQueue === "string"
     ) {
       const sameAccount = window.confirm(
-        "Do the new credentials belong to the same account? OK keeps and uploads pending saves. Cancel lets you switch accounts or go back.",
+        "Do the new credentials belong to the same account? OK keeps local article copies and uploads pending saves. Cancel lets you switch accounts or go back.",
       );
       if (
         !sameAccount &&
         !window.confirm(
-          "Switch accounts? Pending saves stay on this device with the original account. Cancel keeps the current settings.",
+          "Switch accounts? Pouch removes local article copies. Pending saves stay on this device with the original account. Cancel keeps the current settings.",
         )
       )
         return;

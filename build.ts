@@ -54,6 +54,35 @@ async function copyStaticFiles(distDir: string): Promise<void> {
 		const destPath = join(destIconsDir, file);
 		await copyFile(srcPath, destPath);
 	}
+	// Vendored Readability.js is injected into pages by executeScript, so it
+	// ships as a plain file rather than a bundled entry point.
+	await cp("vendor", join(distDir, "vendor"), { recursive: true });
+}
+
+// The on-demand content script needs a stable path for tabs.executeScript and
+// scripting.executeScript, so it gets its own build with a fixed output name.
+async function compileContentScript(outdir: string): Promise<void> {
+	try {
+		const result = await Bun.build({
+			entrypoints: ["src/content/extract.ts"],
+			outdir: join(outdir, "content"),
+			target: "browser",
+			format: "esm",
+			minify: true,
+			naming: {
+				entry: "[name].js",
+				chunk: "[name]-[hash].js",
+				asset: "[name]-[hash][ext]",
+			},
+		});
+		if (!result.success) {
+			console.error("Content script build failed:", result.logs);
+			process.exit(1);
+		}
+	} catch (error) {
+		console.error("Content script build failed:", error);
+		process.exit(1);
+	}
 }
 
 async function copyManifest(): Promise<void> {
@@ -227,6 +256,7 @@ async function build(
 		await mkdir("dist/signed", { recursive: true });
 
 		await compileTypeScript(distDir, isWatch);
+		await compileContentScript(distDir);
 
 		await copyStaticFiles(distDir);
 
@@ -288,6 +318,7 @@ async function buildChromium(): Promise<void> {
 		"src/options/options.html",
 		"src/popup/popup.html",
 	]);
+	await compileContentScript(pouchDir);
 	await compileTypeScript(quickDir, false, "chromium", ["src/quick-actions/background.ts"]);
 
 	const { version } = manifest;
@@ -299,6 +330,7 @@ async function buildChromium(): Promise<void> {
 		const dirManifest = JSON.parse(await readFile(join(src, "manifest.json"), "utf8"));
 		await writeFile(join(dir, "manifest.json"), JSON.stringify({ ...dirManifest, version }, null, 2));
 		await cp(join(src, "icons"), join(dir, "icons"), { recursive: true });
+		if (dir === pouchDir) await cp("vendor", join(dir, "vendor"), { recursive: true });
 		await execAsync(`zip -qr ../../packages/${name}-chromium-${version}.zip .`, { cwd: dir });
 	}
 	console.log("Created the Chromium packages in dist/packages/");

@@ -271,20 +271,47 @@ export const createWallabagAdapter = Effect.fn("wallabag.acquire")(function* (
   const adapter: EffectAdapter = {
     saveArticle: Effect.fn("wallabag.save")(function* (article: SavingArticle) {
       // Wallabag 2.7+ treats an empty title as null, overwriting the scraped title.
-      const body = article.title.trim()
-        ? { url: article.url, title: article.title }
-        : { url: article.url };
-      const data = yield* request("/api/entries.json", {
-        operation: "wallabag.save",
-        mutation: "save",
-        timeoutMs: 60_000,
-        confirms: (payload) => v.is(wallabagItemSchema, payload),
-        init: {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
-      });
+      // `content` carries the article body captured in the page, so paywalled or
+      // bot-blocked pages save what the user actually saw instead of a refetch.
+      const body: Record<string, unknown> = {
+        url: article.url,
+        ...(article.title.trim()
+          ? { title: article.title }
+          : article.content?.title?.trim()
+            ? { title: article.content.title.trim() }
+            : {}),
+        ...(article.content ? { content: article.content.html } : {}),
+      };
+      const post = (payload: Record<string, unknown>) =>
+        request("/api/entries.json", {
+          operation: "wallabag.save",
+          mutation: "save",
+          timeoutMs: 60_000,
+          confirms: (data) => v.is(wallabagItemSchema, data),
+          init: {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+        });
+      const data = yield* post(body).pipe(
+        // A captured body can be large enough for the server or a proxy to
+        // reject it (413, validation errors, even 5xx on huge payloads); the
+        // URL-only save is what Pouch did before content capture existed, so
+        // fall back to it once. Auth, missing-endpoint and rate-limit failures
+        // would fail the same way without content, so they keep retrying as-is.
+        Effect.catchIf(
+          (error) =>
+            article.content !== undefined &&
+            error instanceof HttpFailure &&
+            error.status >= 400 &&
+            ![401, 403, 404, 429].includes(error.status),
+          () => {
+            const { content: _content, ...withoutContent } = body;
+            return post(withoutContent);
+          },
+        ),
+      );
       const parsed = yield* validate(wallabagItemSchema, data, "wallabag.save");
       const url = parsed.url?.trim() || parsed.given_url?.trim() || article.url;
       return toArticle(parsed, url, article.url);

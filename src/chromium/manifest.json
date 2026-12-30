@@ -51,7 +51,8 @@
     "tabs",
     "alarms",
     "bookmarks",
-    "idle"
+    "idle",
+    "scripting"
   ],
   "optional_host_permissions": [
     "*://*/*",
