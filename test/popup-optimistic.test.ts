@@ -580,6 +580,43 @@ test("selection spans pages and filters; clearing and cancelling leave articles 
   expect(sentMessages.map((msg) => msg.type)).toEqual(["getPopupState"]);
 });
 
+test("a local single download never depends on a remote image, even with Kindle connected", async () => {
+  const [article] = sampleArticles;
+  handleMessage = async () => ({
+    articles: [article],
+    epubOwner: "articles:a",
+    epubUrls: [article.url],
+    kindleId: "A".repeat(26),
+  });
+  const read = spyOn(store, "readExportContent").mockResolvedValue([
+    {
+      url: article.url,
+      html: '<p>Local text</p><img src="https://images.test/photo.jpg" alt="Photo">',
+      text: "Local text",
+      capturedAt: "",
+      title: "Test",
+    },
+  ]);
+  const check = spyOn(store, "checkContentOwner").mockResolvedValue(undefined);
+  const download = spyOn(epub, "downloadEpub").mockImplementation(() => {});
+  try {
+    await domReadyHandler?.();
+    click(el("articles").querySelectorAll(".epub-button")[0]);
+    await Bun.sleep(0);
+    expect(download).toHaveBeenCalledTimes(1);
+    const [bytes, name] = download.mock.calls[0];
+    expect(name).toBe("Test.epub");
+    const book = new TextDecoder().decode(bytes);
+    expect(book).toContain("Local text");
+    expect(book).not.toContain('<img src="https:');
+    expect(sentMessages.map((message) => message.type)).toEqual(["getPopupState"]);
+  } finally {
+    read.mockRestore();
+    check.mockRestore();
+    download.mockRestore();
+  }
+});
+
 test("Kindle sends a single EPUB or one collection, preserves failed selections and ignores double clicks", async () => {
   const articles = sampleArticles.slice(0, 2);
   const owner = "articles:a";

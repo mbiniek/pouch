@@ -113,6 +113,16 @@ function single(html: string, confirm = false) {
   });
 }
 
+test("a local download links to a picture without requesting access or fetching it", () => {
+  const article = record('<img src="/photo.jpg" alt="View">');
+  const bytes = buildEpub(article, { linkResources: true });
+  const chapter = text.decode(unzipEntries(bytes).get("OEBPS/chapter.xhtml"));
+  expect(chapter).toContain('<a href="https://example.org/photo.jpg">View</a>');
+  expect(chapter).not.toContain("<img");
+  expect(contains).not.toHaveBeenCalled();
+  expect(requested).not.toHaveBeenCalled();
+});
+
 test("an inline image becomes a binary file, a manifest item and a local chapter image", async () => {
   const { bytes, omittedImages } = await single(`<img src="${png}" alt="Test" onerror="bad()">`);
   const book = unzipEntries(bytes);

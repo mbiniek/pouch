@@ -1242,7 +1242,7 @@ async function exportArticle(
     }
     const book = preparation
       ? await buildKindleBook([record], (images) => buildEpub(record, { images }), preparation)
-      : { bytes: buildEpub(record), omittedImages: false };
+      : { bytes: buildEpub(record, { linkResources: true }), omittedImages: false };
     omittedImages = book.omittedImages;
     await checkContentOwner(owner);
     if (isStorageStopped() || version !== accountVersion || owner !== epubOwner) return;
