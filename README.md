@@ -75,6 +75,8 @@ Download **`pouch-kindle-windows-x64-<version>.zip`** from [GitHub Releases](htt
 
 Each release also includes the standalone `PouchKindle.exe` for helper-only updates and `SHA256SUMS` for both Windows downloads. The helper is unsigned. GitHub’s **Code → Download ZIP** contains source files only.
 
+To test a pull request before release, sign in to GitHub and open its successful run under [Actions → Quality](https://github.com/mbiniek/pouch/actions/workflows/quality.yml). Under **Artifacts**, download `pouch-kindle-windows-x64`. Extract the outer ZIP, then extract the versioned ZIP inside it for the full setup. Only run builds from branches you trust.
+
 To build both downloads in `dist/packages/`, run `bun run package:kindle` with Bun, `zip` and Go 1.26 or newer. The regular extension builds work without Go.
 
 Run `go test ./...` from `kindle/` to exercise the helper with simulated Google responses, including the loopback sign-in and MIME upload. On Windows this also tests DPAPI with a temporary registry key. The extension tests run with `bun run test`.
