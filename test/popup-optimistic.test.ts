@@ -420,6 +420,8 @@ test("popup draws the stored first page while the background wakes, then the bac
   expect(el("articles").children).toHaveLength(10);
   expect(el("page-info").textContent).toBe("of 2");
   expect(el("select-articles").hidden).toBe(true);
+  expect(el("articles").querySelector(".kindle-button")).toBeNull();
+  expect(el("send-collection").hidden).toBe(true);
   expect(el("save-page-button").disabled).toBe(true);
 
   answer({ diagnostic: null, articles: [...sampleArticles], normalizeOnCompare: false });
@@ -544,6 +546,7 @@ async function openSelection() {
   await domReadyHandler?.();
   expect(el("select-articles").hidden).toBe(false);
   expect(el("articles").querySelectorAll(".epub-button")).toHaveLength(9);
+  expect(el("articles").querySelector(".kindle-button")).toBeNull();
   click(el("select-articles"));
   expect(el("download-collection").disabled).toBe(true);
 }
@@ -562,6 +565,8 @@ test("selection spans pages and filters; clearing and cancelling leave articles 
   el("search").listeners.input[0]();
   click(el("select-results"));
   expect(el("selection-count").textContent).toBe("14 selected");
+  expect(el("send-collection").hidden).toBe(true);
+  expect(el("download-collection").disabled).toBe(false);
   click(el("next-page"));
   expect(checkboxes().every((box) => box.checked)).toBe(true);
   toggle(0);
@@ -578,6 +583,54 @@ test("selection spans pages and filters; clearing and cancelling leave articles 
   expect(el("selection-bar").hidden).toBe(true);
   expect(el("articles").querySelectorAll(".epub-button")).toHaveLength(1);
   expect(sentMessages.map((msg) => msg.type)).toEqual(["getPopupState"]);
+});
+
+test.each(["list", "selection"])(
+  "disconnect immediately hides Kindle actions in the %s while keeping local EPUBs available",
+  async (view) => {
+    const articles = sampleArticles.slice(0, 2);
+    const state = { articles, epubOwner: "articles:a", epubUrls: articles.map((a) => a.url) };
+    const kindleId = "A".repeat(26);
+    handleMessage = async () => ({ ...state, kindleId });
+    await domReadyHandler?.();
+    expect(el("articles").querySelectorAll(".kindle-button")).toHaveLength(2);
+    if (view === "selection") {
+      click(el("select-articles"));
+      click(el("select-results"));
+      expect(el("send-collection").hidden).toBe(false);
+    }
+
+    // The background may take time to refresh or fail to answer at all.
+    handleMessage = async () => undefined;
+    storageChanged({ kindleConnection: { oldValue: { id: kindleId } } }, "local");
+    if (view === "selection") {
+      expect(el("send-collection").hidden).toBe(true);
+      expect(el("download-collection").textContent).toBe("Download EPUB (2)");
+      expect(el("download-collection").disabled).toBe(false);
+      click(el("cancel-selection"));
+    }
+    expect(el("articles").querySelector(".kindle-button")).toBeNull();
+    expect(el("articles").querySelectorAll(".epub-button")).toHaveLength(2);
+  },
+);
+
+test("a popup opened before disconnect cannot restore Kindle actions with a late reply", async () => {
+  const articles = sampleArticles.slice(0, 2);
+  const state = { articles, epubOwner: "articles:a", epubUrls: articles.map((a) => a.url) };
+  const kindleId = "A".repeat(26);
+  const initial = Promise.withResolvers<unknown>();
+  handleMessage = () => initial.promise;
+  const ready = domReadyHandler?.();
+  handleMessage = async () => state;
+  storageChanged({ kindleConnection: { oldValue: { id: kindleId } } }, "local");
+  initial.resolve({ ...state, kindleId });
+  await ready;
+  expect(el("articles").querySelectorAll(".epub-button")).toHaveLength(2);
+  expect(el("articles").querySelector(".kindle-button")).toBeNull();
+  click(el("select-articles"));
+  click(el("select-results"));
+  expect(el("download-collection").textContent).toBe("Download EPUB (2)");
+  expect(el("send-collection").hidden).toBe(true);
 });
 
 test("a local single download never depends on a remote image, even with Kindle connected", async () => {
@@ -654,6 +707,7 @@ test("Kindle sends a single EPUB or one collection, preserves failed selections 
     expect(atob(uploads[0].epub)).toContain("chapter.xhtml");
     expect(el("kindle-status").textContent).toContain("Gmail accepted");
     click(el("select-articles"));
+    expect(el("send-collection").hidden).toBe(false);
     expect(el("send-collection").disabled).toBe(true);
     click(el("select-results"));
     expect(el("send-collection").textContent).toBe("Send to Kindle (2)");

@@ -93,10 +93,11 @@ export async function popupKindleId(owner: string): Promise<string | undefined> 
     const connection = await readConnection();
     if (connection?.owner !== owner) return;
     if (!connection.script && typeof browser.runtime.connectNative !== "function") return;
-    if (
-      await browser.permissions.contains(connection.script ? SCRIPT_PERMISSION : KINDLE_PERMISSION)
-    )
-      return connection.id;
+    const permission = connection.script ? SCRIPT_PERMISSION : KINDLE_PERMISSION;
+    if (!(await browser.permissions.contains(permission))) return;
+    // The connection record can outlive its separately stored profile key.
+    if (connection.script && !(await readScriptKey(connection.id, connection.script))) return;
+    return connection.id;
   } catch {
     // Missing access must not prevent the popup from displaying saved articles.
   }
