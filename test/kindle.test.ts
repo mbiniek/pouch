@@ -121,6 +121,7 @@ test("the last base64 block counts toward the exact 25 MB attachment limit", () 
 
 test("a local connection belongs to the saved account and contains no OAuth credentials", async () => {
   local = {};
+  expect(await popupKindleId(owner)).toBeUndefined();
   reply = () => ({ status: "connected", id, sender, refreshToken: "secret" });
   expect(await handleKindle(connect, () => owner)).toEqual({ success: true });
   expect(requests).toEqual([{ type: "connect", recipient }]);
@@ -138,6 +139,7 @@ test("a local connection belongs to the saved account and contains no OAuth cred
   );
   expect(disconnected.warning).toContain("revoke");
   expect(local).toEqual({});
+  expect(await popupKindleId(owner)).toBeUndefined();
 });
 
 test("only one upload runs and the body waits for the account check after refresh", async () => {

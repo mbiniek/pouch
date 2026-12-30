@@ -203,6 +203,7 @@ test("pairing signs a check only and never exposes the profile secret in storage
   expect(properties.has("POUCH_other")).toBe(true);
   expect(stored).toBeUndefined();
   expect(local).toEqual({});
+  expect(await popupKindleId(owner)).toBeUndefined();
 });
 
 test("losing the account during pairing discards the local key without revoking a script property", async () => {
@@ -222,6 +223,7 @@ test("a missing or revoked key blocks uploads and can be removed locally", async
   properties.delete(property);
   expect((await send(id)).error).toContain("Cannot verify");
   stored = undefined;
+  expect(await popupKindleId(owner)).toBeUndefined();
   expect((await send(id)).error).toContain("local Apps Script key");
   expect(requests).toHaveLength(2);
   expect((await disconnect(id)).warning).toContain(property);

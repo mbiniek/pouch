@@ -1,6 +1,8 @@
 # Send to Kindle with Pouch
 
-These instructions cover the Windows helper. For Firefox or Chromium without a desktop helper, use **Settings → Send to Kindle → Set up Google Apps Script**. An existing Windows connection stays in place until you disconnect it. To try the script without changing that connection, use another browser profile and save a test article there.
+These instructions cover the Windows helper. To send from Firefox or Chromium without installing a helper, follow the [step-by-step Google Apps Script guide](https://github.com/mbiniek/pouch/blob/main/kindle/apps-script/README.md). An existing Windows connection stays in place until you disconnect it. To try the script without changing that connection, use another browser profile and save a test article there.
+
+Manual tests of the Windows helper in Opera confirmed delivery of single articles and collections, Polish characters on Kindle and sending after a browser restart without signing in again.
 
 Use the Chromium build of Pouch in a current version of **Opera on Windows x64**, a Gmail account and one `@kindle.com` address. Setup is per Windows user. One browser profile and one saved Pouch account can be connected at a time.
 
