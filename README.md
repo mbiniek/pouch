@@ -71,7 +71,9 @@ After that, the browser updates Pouch from the release's `updates.xml` and Quick
 
 ### Send to Kindle with Google Apps Script
 
-The Firefox and Chromium builds include the [Apps Script setup files and instructions](kindle/apps-script/README.md). Open **Settings → Send to Kindle → Set up Google Apps Script**. You deploy the script in your own Google account and pair each browser profile separately. No desktop program is required. The script receives your EPUB, including embedded pictures, and uses the Gmail API to send it to the Kindle address set in the script. Existing Windows connections keep using their helper.
+[Set up Send to Kindle step by step](kindle/apps-script/README.md) to send one article or a collection through your own Gmail account. The guide covers Amazon’s approved senders, the two files bundled with Pouch, the first delivery and [adding another browser profile](kindle/apps-script/README.md#connect-another-browser-profile). A manual test confirmed delivery from Opera on Windows. See [what we tested](kindle/apps-script/README.md#what-we-tested) for coverage in other browsers.
+
+Open **Settings → Send to Kindle → Set up Google Apps Script** in Firefox or Chromium. No desktop program is required. The script receives the complete EPUB, including embedded pictures. Pouch shows **Kindle** and **Send to Kindle (n)** only after you connect the current account. You can download EPUBs locally without connecting. Existing Windows connections keep using their helper.
 
 For a pull request build, sign in to GitHub and download **pouch-browsers** from its successful [Quality run](https://github.com/mbiniek/pouch/actions/workflows/quality.yml). Extract the outer ZIP. Load `pouch-<version>.zip` temporarily in Firefox via `about:debugging` → **This Firefox** → **Load Temporary Add-on**, or extract `pouch-chromium-<version>.zip` and load that folder in a Chromium browser's developer mode. Use a fresh profile to keep an existing setup intact. Only install builds from branches you trust.
 
