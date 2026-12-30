@@ -12,16 +12,25 @@ import {
   KINDLE_PERMISSION,
   KINDLE_SIZE_ERROR,
   KINDLE_UNKNOWN,
+  SCRIPT_PERMISSION,
   kindleAddress,
   kindleId,
+  scriptConfig,
   type KindleReply,
+  type ScriptConfig,
 } from "../utils/kindle";
+import { readScriptKey, removeScriptKey, saveScriptKey } from "./kindle-key";
+import { importScriptKey, newPairingId, prepareScriptRequest } from "./kindle-script";
 import type { parseRuntimeMessage } from "./runtime-message";
 
 const HOST = "com.mbiniek.pouch.kindle";
 const CHANGED = "Account or Kindle connection changed. Reopen Pouch and check Settings.";
 const UNAVAILABLE =
   "Cannot reach Pouch Kindle. Check the Windows helper installation and permissions in Settings.";
+const SCRIPT_UNAVAILABLE =
+  "Cannot verify Apps Script. Check the deployment URL, manifest, script properties, access and system clock.";
+const SCRIPT_STORAGE =
+  "Cannot access the local Apps Script key. Check browser storage and reconnect.";
 const problems = new Map([
   ["invalid", "Invalid Kindle address or EPUB. Check Settings or try downloading the EPUB."],
   ["unpaired", "Kindle connection lost. Disconnect and reconnect Gmail in Settings."],
@@ -44,6 +53,8 @@ const connectionSchema = v.object({
   owner: v.string(),
   sender: v.pipe(v.string(), v.email()),
   recipient: kindleAddress,
+  // An existing Windows installation has no script field.
+  script: v.optional(scriptConfig),
 });
 const replySchema = v.object({
   status: v.string(),
@@ -53,8 +64,16 @@ const replySchema = v.object({
 
 type KindleMessage = Extract<
   ReturnType<typeof parseRuntimeMessage>,
-  { type: "getKindleStatus" | "connectKindle" | "disconnectKindle" | "sendToKindle" }
+  {
+    type:
+      | "getKindleStatus"
+      | "connectKindle"
+      | "connectKindleScript"
+      | "disconnectKindle"
+      | "sendToKindle";
+  }
 >;
+type Connection = v.InferOutput<typeof connectionSchema>;
 
 export function isKindlePage(sender: browser.runtime.MessageSender, page: "popup" | "options") {
   return (
@@ -70,16 +89,98 @@ async function readConnection() {
 }
 
 export async function popupKindleId(owner: string): Promise<string | undefined> {
-  // Avoid a storage read on the normal popup path without Native Messaging.
-  if (typeof browser.runtime.connectNative !== "function") return;
   try {
     const connection = await readConnection();
-    if (connection?.owner === owner && (await browser.permissions.contains(KINDLE_PERMISSION)))
-      return connection.id;
+    if (connection?.owner !== owner) return;
+    if (!connection.script && typeof browser.runtime.connectNative !== "function") return;
+    const permission = connection.script ? SCRIPT_PERMISSION : KINDLE_PERMISSION;
+    if (!(await browser.permissions.contains(permission))) return;
+    // The connection record can outlive its separately stored profile key.
+    if (connection.script && !(await readScriptKey(connection.id, connection.script))) return;
+    return connection.id;
   } catch {
     // Missing access must not prevent the popup from displaying saved articles.
   }
   return undefined;
+}
+
+async function stillConnected(connection: Connection, currentOwner: () => string | undefined) {
+  const active = await readConnection();
+  const owned = await checkContentOwner(connection.owner).then(
+    () => true,
+    () => false,
+  );
+  return (
+    active?.id === connection.id &&
+    active.owner === connection.owner &&
+    active.recipient === connection.recipient &&
+    active.sender === connection.sender &&
+    active.script?.url === connection.script?.url &&
+    active.script?.property === connection.script?.property &&
+    owned &&
+    (await browser.permissions.contains(
+      connection.script ? SCRIPT_PERMISSION : KINDLE_PERMISSION,
+    )) &&
+    connection.owner === currentOwner() &&
+    !getStorageDiagnostic()
+  );
+}
+
+async function connectScript(
+  { owner, config, secret }: Extract<KindleMessage, { type: "connectKindleScript" }>["payload"],
+  currentOwner: () => string | undefined,
+): Promise<KindleReply> {
+  const key = await importScriptKey(secret);
+  const check = await prepareScriptRequest(config, key, { type: "check" });
+  const { status, sender, recipient } = await check();
+  if (status !== "ready") return { error: SCRIPT_UNAVAILABLE };
+  const id = newPairingId();
+  try {
+    await saveScriptKey({ ...config, id, key });
+  } catch {
+    return { error: SCRIPT_STORAGE };
+  }
+  let saved = false;
+  try {
+    if (
+      !(await browser.permissions.contains(SCRIPT_PERMISSION)) ||
+      owner !== currentOwner() ||
+      getStorageDiagnostic()
+    )
+      return { error: CHANGED };
+    await setLocal("save Kindle connection", {
+      [KINDLE_KEY]: { id, owner, sender, recipient, script: config },
+    });
+    saved = true;
+    return { success: true };
+  } finally {
+    if (!saved) await removeScriptKey(id).catch(() => {});
+  }
+}
+
+async function disconnectScript(id: string, config: ScriptConfig): Promise<KindleReply> {
+  let revoked = false;
+  try {
+    const key = await readScriptKey(id, config);
+    if (key && (await browser.permissions.contains(SCRIPT_PERMISSION))) {
+      const revoke = await prepareScriptRequest(config, key, { type: "disconnect" });
+      revoked = (await revoke()).status === "disconnected";
+    }
+  } catch {
+    // Local removal must also work offline, after revocation or after deleting a deployment.
+  }
+  try {
+    await removeScriptKey(id);
+  } catch {
+    return { error: SCRIPT_STORAGE };
+  }
+  await removeLocal("remove Kindle connection", KINDLE_KEY);
+  return {
+    success: true,
+    warning: revoked
+      ? undefined
+      : `Disconnected locally. Delete ${config.property} from Apps Script properties to revoke this key.`,
+  };
 }
 
 function exchange(port: browser.runtime.Port, message: object) {
@@ -113,7 +214,7 @@ function exchange(port: browser.runtime.Port, message: object) {
 
 let busy = false;
 
-/** A native port keeps the MV3 worker alive even if the user closes the popup. */
+/** Both delivery methods share the same profile, owner checks and send lock. */
 export async function handleKindle(
   message: KindleMessage,
   currentOwner: () => string | undefined,
@@ -123,23 +224,35 @@ export async function handleKindle(
   if (changing) busy = true;
   let port: browser.runtime.Port | undefined;
   let submitted = false;
+  let script = message.type === "connectKindleScript";
   try {
     const connection = await readConnection();
+    script ||= !!connection?.script;
     if (message.type === "getKindleStatus") {
       const owner = currentOwner();
       return {
         success: true,
         owner,
         connected: !!connection,
+        script: !!connection?.script,
         helperReady: typeof browser.runtime.connectNative === "function",
         id: connection?.id,
         ...(connection?.owner === owner && connection
-          ? { sender: connection.sender, recipient: connection.recipient }
+          ? {
+              sender: connection.sender,
+              recipient: connection.recipient,
+              property: connection.script?.property,
+            }
           : {}),
       };
     }
     if (getStorageDiagnostic()) return { error: CHANGED };
-    if (!(await browser.permissions.contains(KINDLE_PERMISSION))) return { error: UNAVAILABLE };
+    if (message.type === "disconnectKindle" && connection?.script) {
+      if (message.payload.id !== connection.id) return { error: CHANGED };
+      return await disconnectScript(connection.id, connection.script);
+    }
+    if (!(await browser.permissions.contains(script ? SCRIPT_PERMISSION : KINDLE_PERMISSION)))
+      return { error: script ? "Allow Apps Script access in Pouch Settings." : UNAVAILABLE };
     if (message.type === "disconnectKindle") {
       if (!connection || message.payload.id !== connection.id) return { error: CHANGED };
       port = browser.runtime.connectNative(HOST);
@@ -157,6 +270,10 @@ export async function handleKindle(
     }
     const owner = currentOwner();
     if (!owner || owner !== message.payload.owner) return { error: CHANGED };
+    if (message.type === "connectKindleScript") {
+      if (connection) return { error: CHANGED };
+      return await connectScript(message.payload, currentOwner);
+    }
     if (message.type === "connectKindle") {
       if (connection) return { error: CHANGED };
       const { recipient } = message.payload;
@@ -183,33 +300,43 @@ export async function handleKindle(
     const { id, fileName, epub } = message.payload;
     if (!connection || connection.owner !== owner || connection.id !== id)
       return { error: CHANGED };
-    port = browser.runtime.connectNative(HOST);
-    const ready = await exchange(port, { type: "prepare", id, recipient: connection.recipient });
-    if (ready.status !== "ready") return { error: problems.get(ready.status) ?? UNAVAILABLE };
-    const active = await readConnection();
-    const owned = await checkContentOwner(owner).then(
-      () => true,
-      () => false,
-    );
-    if (
-      active?.id !== id ||
-      active.owner !== owner ||
-      active.recipient !== connection.recipient ||
-      active.sender !== connection.sender ||
-      !owned ||
-      !(await browser.permissions.contains(KINDLE_PERMISSION)) ||
-      owner !== currentOwner() ||
-      getStorageDiagnostic()
-    )
-      return { error: CHANGED };
+    let deliver: () => Promise<{ status: string }>;
+    if (connection.script) {
+      const key = await readScriptKey(id, connection.script);
+      if (!key) return { error: SCRIPT_STORAGE };
+      const check = await prepareScriptRequest(connection.script, key, { type: "check" });
+      const { status, sender, recipient } = await check();
+      if (status !== "ready") return { error: SCRIPT_UNAVAILABLE };
+      if (sender !== connection.sender || recipient !== connection.recipient)
+        return { error: "Apps Script sender or recipient changed. Check Settings and reconnect." };
+      deliver = await prepareScriptRequest(connection.script, key, {
+        type: "send",
+        sender,
+        recipient,
+        fileName,
+        epub,
+      });
+    } else {
+      const native = browser.runtime.connectNative(HOST);
+      port = native;
+      const ready = await exchange(native, {
+        type: "prepare",
+        id,
+        recipient: connection.recipient,
+      });
+      if (ready.status !== "ready") return { error: problems.get(ready.status) ?? UNAVAILABLE };
+      deliver = () => exchange(native, { type: "send", fileName, epub });
+    }
+    if (!(await stillConnected(connection, currentOwner))) return { error: CHANGED };
     submitted = true;
-    const { status } = await exchange(port, { type: "send", fileName, epub });
+    const { status } = await deliver();
+    if (status === "changed") return { error: CHANGED };
     if (status !== "sent") return { error: problems.get(status) ?? KINDLE_UNKNOWN };
     reportRemoteOutcome("Gmail send", "succeeded");
     return { success: true };
   } catch (error) {
     if (error instanceof FatalStorageError) throw error;
-    return { error: submitted ? KINDLE_UNKNOWN : UNAVAILABLE };
+    return { error: submitted ? KINDLE_UNKNOWN : script ? SCRIPT_UNAVAILABLE : UNAVAILABLE };
   } finally {
     if (changing) busy = false;
     port?.disconnect();

@@ -65,6 +65,32 @@ section {
   .error {
     color: light-dark(#ae3126, #ff9990);
   }
+
+  details {
+    margin-bottom: 16px;
+  }
+
+  summary {
+    cursor: pointer;
+    font-weight: 500;
+  }
+
+  ol {
+    padding-left: 22px;
+  }
+
+  li {
+    margin-top: 8px;
+  }
+
+  .form-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  #kindle-script {
+    margin-bottom: 16px;
+  }
 }
 
 h2 {

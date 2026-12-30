@@ -111,8 +111,17 @@ test("only one Kindle mailbox can be configured, and the send request cannot ove
   }
 });
 
+test("the last base64 block counts toward the exact 25 MB attachment limit", () => {
+  const full = "A".repeat(Math.ceil(KINDLE_LIMIT / 3) * 4 - 2);
+  const parse = (tail: string) =>
+    parseRuntimeMessage({ ...send, payload: { ...payload, epub: full + tail } });
+  expect(parse("==").type).toBe("sendToKindle");
+  for (const tail of ["A=", "AA", "="]) expect(() => parse(tail)).toThrow(InvalidRequest);
+});
+
 test("a local connection belongs to the saved account and contains no OAuth credentials", async () => {
   local = {};
+  expect(await popupKindleId(owner)).toBeUndefined();
   reply = () => ({ status: "connected", id, sender, refreshToken: "secret" });
   expect(await handleKindle(connect, () => owner)).toEqual({ success: true });
   expect(requests).toEqual([{ type: "connect", recipient }]);
@@ -130,6 +139,7 @@ test("a local connection belongs to the saved account and contains no OAuth cred
   );
   expect(disconnected.warning).toContain("revoke");
   expect(local).toEqual({});
+  expect(await popupKindleId(owner)).toBeUndefined();
 });
 
 test("only one upload runs and the body waits for the account check after refresh", async () => {

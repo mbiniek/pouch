@@ -596,10 +596,14 @@ const handleMessage = Effect.fn("background.message")(function* (
   switch (message.type) {
     case "getKindleStatus":
     case "connectKindle":
+    case "connectKindleScript":
     case "disconnectKindle":
     case "sendToKindle": {
       const sending = message.type === "sendToKindle";
-      if (!IS_CHROMIUM || !isKindlePage(sender, sending ? "popup" : "options"))
+      if (
+        (!IS_CHROMIUM && message.type === "connectKindle") ||
+        !isKindlePage(sender, sending ? "popup" : "options")
+      )
         return invalidRequest("Invalid Kindle request");
       const reply = yield* storagePromise(() => handleKindle(message, localContentOwner));
       if (sending) {
@@ -686,7 +690,7 @@ const handleMessage = Effect.fn("background.message")(function* (
                   return listStoredContentKeys();
                 })
               : Effect.void,
-            IS_CHROMIUM && epubOwner && isKindlePage(sender, "popup")
+            epubOwner && isKindlePage(sender, "popup")
               ? Effect.promise(() => popupKindleId(epubOwner))
               : Effect.void,
           ],

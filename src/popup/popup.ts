@@ -88,6 +88,8 @@ let sending = false;
 let kindlePreparation: AbortController | undefined;
 let selection: EpubSelection | undefined;
 let accountVersion = 0;
+// Kindle changes invalidate pending popup replies but leave local EPUB downloads alone.
+let snapshotVersion = 0;
 let normalizeOnCompare = false;
 let listenersBound = false;
 let localPendingSeq = 0;
@@ -143,9 +145,7 @@ function bindStaticListeners(): void {
   pageSelect?.addEventListener("change", handlePageSelect);
   browser.storage?.onChanged?.addListener((changes, area) => {
     if (area === "local" && changes[KINDLE_KEY]) {
-      kindlePreparation?.abort();
-      kindleId = undefined;
-      showKindleStatus("");
+      invalidateKindleConnection();
       void refreshLocalSnapshot();
     }
     if (area !== "sync") return;
@@ -315,16 +315,21 @@ function closeSelection(): void {
   selectArticlesButton?.focus();
 }
 
-function invalidateEpubAccount(): void {
+function invalidateKindleConnection(): void {
+  snapshotVersion++;
   kindlePreparation?.abort();
+  kindleId = undefined;
+  showKindleStatus("");
+  renderFromLocalCache();
+}
+
+function invalidateEpubAccount(): void {
   accountVersion++;
   const wasSelecting = !!selection;
   selection = undefined;
   epubOwner = undefined;
-  kindleId = undefined;
-  showKindleStatus("");
   epubUrlSet = undefined;
-  renderFromLocalCache();
+  invalidateKindleConnection();
   if (wasSelecting && !isStorageStopped()) {
     showRollbackBanner("Account changed. Selection cleared.");
   }
@@ -503,7 +508,7 @@ function showRollbackBanner(message: string, showSettingsLink = false): void {
 
 async function refreshLocalSnapshot(): Promise<void> {
   if (isStorageStopped()) return;
-  const version = accountVersion;
+  const version = snapshotVersion;
   const url = currentTab?.url?.trim();
   const validUrl = url && isValidHttpUrl(url) ? url : undefined;
   try {
@@ -511,7 +516,8 @@ async function refreshLocalSnapshot(): Promise<void> {
       type: "getPopupState",
       payload: validUrl ? { url: validUrl } : {},
     })) as PopupStateResponse | undefined;
-    if (showStorageDiagnostic(response) || isStorageStopped() || version !== accountVersion) return;
+    if (showStorageDiagnostic(response) || isStorageStopped() || version !== snapshotVersion)
+      return;
     if (response && Array.isArray(response.articles)) {
       applyEpubSnapshot(response);
       cachedArticles = response.articles;
@@ -582,7 +588,7 @@ async function initializePopup(): Promise<void> {
     logger.debug("Initializing popup...");
 
     // Start tab query and single-IPC bootstrap in parallel so popup opens in one RTT.
-    const version = accountVersion;
+    const version = snapshotVersion;
     const tabsPromise = browser.tabs.query({
       active: true,
       currentWindow: true,
@@ -598,7 +604,7 @@ async function initializePopup(): Promise<void> {
     const [tabs, bootstrap] = await Promise.all([tabsPromise, bootstrapPromise]);
     if (isStorageStopped()) return;
     currentTab = tabs[0];
-    if (version !== accountVersion) return await refreshLocalSnapshot();
+    if (version !== snapshotVersion) return await refreshLocalSnapshot();
 
     if (
       bootstrap &&
