@@ -1,5 +1,7 @@
 import * as v from "valibot";
 import { IS_CHROMIUM } from "../utils/chromium";
+import { pruneBackendPermissions } from "../utils/backend-permissions";
+import { getSettings } from "../utils/settings";
 import { KINDLE_PERMISSION, kindleAddress, type KindleReply } from "../utils/kindle";
 import { isStorageStopped, showStorageDiagnostic } from "../utils/storage-diagnostics-ui";
 
@@ -88,6 +90,10 @@ export async function initializeKindle(): Promise<(() => Promise<void>) | undefi
       if (showStorageDiagnostic(reply) || isStorageStopped()) return;
       if (!link && reply.success) {
         await browser.permissions.remove(KINDLE_PERMISSION).catch(() => false);
+        // Release image sites, preserving the saved backend and any all-sites grant.
+        await getSettings()
+          .then(pruneBackendPermissions)
+          .catch(() => {});
       }
     } catch {
       reply = {

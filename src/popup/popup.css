@@ -186,6 +186,57 @@ body {
   flex-shrink: 0;
 }
 
+.kindle-tab {
+  margin: clamp(0px, (100vh - 600px) / 2, 4rem) auto;
+  background-color: var(--surface-hover-color);
+
+  body {
+    box-shadow: 0 2px 12px rgb(0 0 0 / 15%);
+  }
+}
+
+#image-access {
+  margin: auto;
+  width: 392px;
+  padding: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background-color: var(--surface-color);
+  color: var(--text-color);
+  font-size: 0.85rem;
+  line-height: 1.5;
+
+  &::backdrop {
+    background: rgb(0 0 0 / 40%);
+  }
+
+  h2 {
+    font-size: 1rem;
+  }
+
+  p {
+    margin: 8px 0;
+  }
+
+  #image-sites,
+  #image-book {
+    max-height: 10em;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+
+  .selection-actions {
+    justify-content: flex-end;
+    padding: 8px 0 0;
+  }
+
+  #allow-images {
+    color: white;
+    background-color: #3f51b5;
+  }
+}
+
 #save-page-button.saved {
   background-color: var(--primary-color);
   color: white;

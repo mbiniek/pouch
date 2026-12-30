@@ -5,6 +5,7 @@ import {
   type StoredArticleContent,
 } from "../utils/content-store";
 import { buildEpubCollection, epubCollectionNames } from "../utils/epub";
+import { buildKindleBook, type KindlePreparation } from "./epub-images";
 import { articleContentUrls, type EpubSelection } from "./epub-selection";
 
 export function downloadEpub(bytes: Uint8Array<ArrayBuffer>, fileName: string): void {
@@ -23,11 +24,12 @@ export function downloadEpub(bytes: Uint8Array<ArrayBuffer>, fileName: string): 
 
 type ExportResult =
   | { missing: Article[]; unavailableUrls: string[] }
-  | { bytes: Uint8Array<ArrayBuffer>; fileName: string };
+  | { bytes: Uint8Array<ArrayBuffer>; fileName: string; omittedImages?: boolean };
 
 export async function prepareEpubCollection(
   selection: EpubSelection,
   articles: readonly Article[],
+  kindle?: KindlePreparation,
 ): Promise<ExportResult> {
   const { selected, missing } = selection.ordered(articles);
   const copies = await readExportContent(selection.owner, selected.map(articleContentUrls));
@@ -55,7 +57,13 @@ export async function prepareEpubCollection(
 
   const createdAt = new Date();
   const { title, fileName } = epubCollectionNames(createdAt);
-  const bytes = buildEpubCollection(records, { title, createdAt });
+  const book = kindle
+    ? await buildKindleBook(
+        records,
+        (images) => buildEpubCollection(records, { title, createdAt, images }),
+        kindle,
+      )
+    : { bytes: buildEpubCollection(records, { title, createdAt }) };
   await checkContentOwner(selection.owner);
-  return { bytes, fileName };
+  return { ...book, fileName };
 }

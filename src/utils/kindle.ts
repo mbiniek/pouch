@@ -8,7 +8,10 @@ export const KINDLE_LIMIT = 25_000_000;
 export const KINDLE_SIZE_ERROR =
   "EPUB exceeds 25 MB. Select fewer articles or download it instead.";
 export const KINDLE_UNKNOWN = "Delivery status unknown. Check Gmail Sent before sending again.";
-export const KINDLE_SENT = "Gmail accepted the EPUB. Kindle delivery may take a few minutes.";
+export function kindleSentMessage(omittedImages = false) {
+  const status = "Gmail accepted the EPUB. Kindle delivery may take a few minutes.";
+  return omittedImages ? `${status} Some images were omitted.` : status;
+}
 
 export const kindleAddress = v.pipe(
   v.string(),
