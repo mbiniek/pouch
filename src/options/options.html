@@ -85,6 +85,12 @@
             rel="noopener noreferrer"
             >Send to Kindle settings</a
           >.
+          <a
+            href="https://github.com/zakius/pouch/blob/main/kindle/apps-script/README.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Step-by-step Google Apps Script guide</a
+          >
         </p>
         <div id="kindle-method-group" class="form-group" hidden>
           <label for="kindle-method">Delivery method</label>
@@ -121,26 +127,36 @@
             <summary>Set up Google Apps Script</summary>
             <ol>
               <li>
-                Create a private project at
+                Sign in to
                 <a href="https://script.google.com/home" target="_blank" rel="noopener noreferrer"
                   >Apps Script</a
                 >
-                using your Gmail account. Replace the editor contents with
-                <a href="Code.gs.txt" target="_blank" rel="noopener noreferrer">Code.gs</a>.
+                with the Gmail address approved by Amazon. Click <strong>New project</strong> and
+                keep the project private.
               </li>
               <li>
-                In <strong>Project Settings</strong>, show the manifest file. In the editor replace
-                <strong>appsscript.json</strong> with
+                Copy all of
+                <a href="Code.gs.txt" target="_blank" rel="noopener noreferrer">Code.gs</a> into the
+                Google editor, replacing the sample code. Save the project.
+              </li>
+              <li>
+                In <strong>Project Settings</strong>, enable
+                <strong>Show "appsscript.json" manifest file in editor</strong>. Return to the
+                editor, replace <strong>appsscript.json</strong> with
                 <a href="appsscript.json.txt" target="_blank" rel="noopener noreferrer"
                   >this manifest</a
                 >
                 and save.
               </li>
               <li>
-                In <strong>Project Settings → Script Properties</strong> add
-                <code>KINDLE_ADDRESS</code> with your <code>@kindle.com</code> address. Choose
-                <strong>Generate key</strong> below and add the displayed property name and key as a
-                second property. Save both. Keep your key private.
+                In <strong>Project Settings → Script Properties</strong>, add
+                <code>KINDLE_ADDRESS</code> with your <code>@kindle.com</code> address as its value.
+              </li>
+              <li>
+                Click <strong>Generate key</strong> below once. Add a second property in Google: use
+                <strong>Script property name</strong> as the name and the 64-character
+                <strong>Profile key</strong> as its value. Save both properties. Keep this tab open
+                and the key private.
               </li>
               <li>
                 Choose <strong>Deploy → New deployment → Web app</strong>. Execute as
@@ -149,10 +165,15 @@
                 your configured address.
               </li>
               <li>
-                Paste your web app URL below. Use only a deployment you control: it receives the
-                entire EPUB. Check both addresses after connecting.
+                Paste the web app URL ending in <code>/exec</code> below. Use only your own
+                deployment: it receives the entire EPUB. Click <strong>Connect Apps Script</strong>,
+                allow access to both Google sites and check the two addresses shown.
               </li>
             </ol>
+            <p>
+              Already using this script in another profile? Add just the new property name and key
+              from step 5 to your existing project. Reuse its web app URL in step 7.
+            </p>
           </details>
           <div class="form-group">
             <label for="script-url">Web app URL</label>
