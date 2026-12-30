@@ -669,6 +669,46 @@ test("a missing local copy stops Kindle delivery before anything leaves the popu
   }
 });
 
+test("changing the Kindle connection during preparation aborts the export and preserves the selection", async () => {
+  const images = await import("../src/popup/epub-images");
+  const articles = sampleArticles.slice(0, 2);
+  const urls = articles.map((article) => article.url);
+  let kindleId = "A".repeat(26);
+  handleMessage = async () => ({
+    articles,
+    epubUrls: urls,
+    epubOwner: "articles:a",
+    kindleId,
+  });
+  const read = spyOn(store, "readExportContent").mockResolvedValue(
+    urls.map((url) => ({ url, html: "<img>", text: "Body", capturedAt: "" })),
+  );
+  const started = Promise.withResolvers<AbortSignal>();
+  const prepare = spyOn(images, "buildKindleBook").mockImplementation(async (_, __, { signal }) => {
+    started.resolve(signal);
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    signal.throwIfAborted();
+    throw new Error("Expected cancellation");
+  });
+  try {
+    await domReadyHandler?.();
+    click(el("select-articles"));
+    click(el("select-results"));
+    click(el("send-collection"));
+    const signal = await started.promise;
+    kindleId = "B".repeat(26);
+    storageChanged({ kindleConnection: { newValue: { id: kindleId } } }, "local");
+    await Bun.sleep(0);
+    expect(signal.aborted).toBe(true);
+    expect(sentMessages.some((msg) => msg.type === "sendToKindle")).toBe(false);
+    expect(el("selection-count").textContent).toBe("2 selected");
+    expect(el("send-collection").disabled).toBe(false);
+  } finally {
+    read.mockRestore();
+    prepare.mockRestore();
+  }
+});
+
 test("double clicking exports once, in list order, including a hidden selection", async () => {
   await openSelection();
   const read = spyOn(store, "readExportContent").mockImplementation(async (_, groups) =>

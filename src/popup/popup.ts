@@ -18,9 +18,16 @@ import { buildEpub, epubFileName } from "../utils/epub";
 import { articleContentUrls, articleHasEpub, EpubSelection } from "./epub-selection";
 import { downloadEpub, prepareEpubCollection } from "./epub-export";
 import {
+  buildKindleBook,
+  ImageAccessCancelled,
+  ImageTabRequired,
+  type KindlePreparation,
+} from "./epub-images";
+import { openImageTab, takeImageSelection } from "./kindle-tab";
+import {
   KINDLE_KEY,
   KINDLE_LIMIT,
-  KINDLE_SENT,
+  kindleSentMessage,
   KINDLE_SIZE_ERROR,
   KINDLE_UNKNOWN,
   type KindleReply,
@@ -78,6 +85,7 @@ let epubUrlSet: Set<string> | undefined;
 let epubOwner: string | undefined;
 let kindleId: string | undefined;
 let sending = false;
+let kindlePreparation: AbortController | undefined;
 let selection: EpubSelection | undefined;
 let accountVersion = 0;
 let normalizeOnCompare = false;
@@ -135,6 +143,7 @@ function bindStaticListeners(): void {
   pageSelect?.addEventListener("change", handlePageSelect);
   browser.storage?.onChanged?.addListener((changes, area) => {
     if (area === "local" && changes[KINDLE_KEY]) {
+      kindlePreparation?.abort();
       kindleId = undefined;
       showKindleStatus("");
       void refreshLocalSnapshot();
@@ -307,6 +316,7 @@ function closeSelection(): void {
 }
 
 function invalidateEpubAccount(): void {
+  kindlePreparation?.abort();
   accountVersion++;
   const wasSelecting = !!selection;
   selection = undefined;
@@ -321,6 +331,8 @@ function invalidateEpubAccount(): void {
 }
 
 function applyEpubSnapshot(response: PopupStateResponse): void {
+  if (kindleId !== response.kindleId || epubOwner !== response.epubOwner)
+    kindlePreparation?.abort();
   if (selection && selection.owner !== response.epubOwner) invalidateEpubAccount();
   epubOwner = response.epubOwner;
   kindleId = epubOwner ? response.kindleId : undefined;
@@ -562,7 +574,10 @@ async function initializePopup(): Promise<void> {
     }
     savedArticleForCurrentPage = undefined;
     bindStaticListeners();
-    registerStorageDiagnosticsListener((message) => showError(message));
+    registerStorageDiagnosticsListener((message) => {
+      kindlePreparation?.abort();
+      showError(message);
+    });
     if (isStorageStopped()) return;
     logger.debug("Initializing popup...");
 
@@ -612,6 +627,9 @@ async function initializePopup(): Promise<void> {
         savedArticleForCurrentPage = findMatchingArticleInCache(url);
         renderSavePageButton();
         void updateSavePageButtonState();
+      }
+      if (kindleId && browser.extension?.getViews({ type: "tab" }).includes(window)) {
+        await resumeKindleSelection();
       }
       return;
     }
@@ -857,7 +875,10 @@ function handleBodyClick(event: MouseEvent): void {
     }
     if (target.id === "download-collection" || target.id === "send-collection") {
       if (target.id === "send-collection" && event.detail > 1) return;
-      void handleCollectionExport(selection, target.id === "send-collection");
+      void handleCollectionExport(
+        selection,
+        target.id === "send-collection" ? "kindle" : "download",
+      );
       return;
     }
     if (target.id === "select-results" || target.id === "clear-selection") {
@@ -1094,7 +1115,63 @@ function setSending(value: boolean): void {
     []) {
     button.disabled = value;
   }
-  showKindleStatus(value ? "Preparing EPUB…" : "");
+  showKindleStatus(value ? "Preparing EPUB… Keep Pouch open." : "");
+}
+
+type ExportMode = "download" | "kindle" | "confirm-images";
+
+function startSending(mode: ExportMode): KindlePreparation {
+  kindlePreparation = new AbortController();
+  dismissErrorBanner();
+  setSending(true);
+  return { signal: kindlePreparation.signal, confirm: mode === "confirm-images" };
+}
+
+function finishSending(sent: boolean, omittedImages: boolean): void {
+  kindlePreparation = undefined;
+  setSending(false);
+  if (sent) showKindleStatus(kindleSentMessage(omittedImages));
+}
+
+async function resumeKindleSelection(): Promise<void> {
+  const owner = epubOwner;
+  const id = kindleId;
+  if (!owner || !id || !cachedArticles) return;
+  const request = await takeImageSelection(owner, id, cachedArticles);
+  if (request === undefined) return;
+  document.documentElement.classList.add("kindle-tab");
+  document.title = "Send to Kindle — Pouch";
+  if (
+    !request ||
+    owner !== epubOwner ||
+    id !== kindleId ||
+    sending ||
+    selection ||
+    isStorageStopped()
+  ) {
+    showRollbackBanner("No EPUB sent. Select the articles again.");
+    return;
+  }
+  if (request.collection) {
+    selection = new EpubSelection(owner);
+    for (const article of request.selected) selection.set(article, true);
+    await handleCollectionExport(selection, "confirm-images");
+  } else {
+    await exportArticle(request.selected[0], "confirm-images");
+  }
+}
+
+async function continueInTab(owner: string, id: string, article?: Article): Promise<void> {
+  const articles = article ? [article] : selection?.ordered(cachedArticles ?? []).selected;
+  if (!articles?.length || (!article && articles.length !== selection?.size)) {
+    showRollbackBanner("No EPUB sent. Select the articles again.");
+    return;
+  }
+  try {
+    await openImageTab(owner, id, articles, !article);
+  } catch {
+    showRollbackBanner("No EPUB sent. Could not open a tab for image access.");
+  }
 }
 
 async function sendKindle(
@@ -1102,12 +1179,19 @@ async function sendKindle(
   id: string,
   bytes: Uint8Array<ArrayBuffer>,
   fileName: string,
+  omittedImages: boolean,
 ): Promise<boolean> {
   if (bytes.length > KINDLE_LIMIT) {
     showRollbackBanner(KINDLE_SIZE_ERROR);
     return false;
   }
-  if (id !== kindleId || owner !== epubOwner || isStorageStopped()) return false;
+  if (
+    id !== kindleId ||
+    owner !== epubOwner ||
+    isStorageStopped() ||
+    kindlePreparation?.signal.aborted
+  )
+    return false;
   // Chromium runtime and native messaging both use JSON, not structured clone.
   const epub = bytes.toBase64();
   showKindleStatus("Sending EPUB through Gmail…");
@@ -1115,7 +1199,7 @@ async function sendKindle(
   try {
     reply = await sendBackgroundMessage<KindleReply>({
       type: "sendToKindle",
-      payload: { owner, id, fileName, epub },
+      payload: { owner, id, fileName, epub, omittedImages },
     });
   } catch (error) {
     if (isStorageStopped() || owner !== epubOwner) return false;
@@ -1130,20 +1214,25 @@ async function sendKindle(
 
 async function handleEpubExport(button: HTMLButtonElement): Promise<void> {
   if (isStorageStopped() || listIsPreview || !epubOwner || selection || button.disabled) return;
-  const send = button.classList.contains("kindle-button");
-  if (send && (!kindleId || sending)) return;
-  const id = send ? kindleId : undefined;
+  const mode = button.classList.contains("kindle-button") ? "kindle" : "download";
   const articleIdStr = button.dataset.articleId;
   const article = cachedArticles?.find((a) => String(a.id) === articleIdStr);
-  if (!article) return;
+  if (article) await exportArticle(article, mode, button);
+}
+
+async function exportArticle(
+  article: Article,
+  mode: ExportMode,
+  button?: HTMLButtonElement,
+): Promise<void> {
+  if (!epubOwner || (mode !== "download" && (!kindleId || sending))) return;
+  const id = mode === "download" ? undefined : kindleId;
   const owner = epubOwner;
   const version = accountVersion;
-  button.disabled = true;
+  if (button) button.disabled = true;
   let sent = false;
-  if (id) {
-    dismissErrorBanner();
-    setSending(true);
-  }
+  let omittedImages = false;
+  const preparation = id ? startSending(mode) : undefined;
   try {
     const [record] = await readExportContent(owner, [articleContentUrls(article)]);
     if (isStorageStopped() || version !== accountVersion) return;
@@ -1151,16 +1240,24 @@ async function handleEpubExport(button: HTMLButtonElement): Promise<void> {
       showRollbackBanner("No local copy of this article is stored.");
       return;
     }
-    const bytes = buildEpub(record, { linkResources: send });
+    const book = preparation
+      ? await buildKindleBook([record], (images) => buildEpub(record, { images }), preparation)
+      : { bytes: buildEpub(record), omittedImages: false };
+    omittedImages = book.omittedImages;
     await checkContentOwner(owner);
     if (isStorageStopped() || version !== accountVersion || owner !== epubOwner) return;
-    if (id) sent = await sendKindle(owner, id, bytes, epubFileName(record));
+    if (id) sent = await sendKindle(owner, id, book.bytes, epubFileName(record), omittedImages);
     else {
-      downloadEpub(bytes, epubFileName(record));
+      downloadEpub(book.bytes, epubFileName(record));
       announce("EPUB download started.");
     }
   } catch (error) {
     if (isStorageStopped() || version !== accountVersion) return;
+    if (error instanceof ImageAccessCancelled || preparation?.signal.aborted) {
+      showRollbackBanner("No EPUB sent. Image access was cancelled.");
+      return;
+    }
+    if (id && error instanceof ImageTabRequired) return await continueInTab(owner, id, article);
     if (error instanceof ContentOwnerChanged) {
       invalidateEpubAccount();
       return;
@@ -1168,26 +1265,24 @@ async function handleEpubExport(button: HTMLButtonElement): Promise<void> {
     logger.error("EPUB export failed:", error);
     showRollbackBanner("Could not export this article as EPUB.");
   } finally {
-    button.disabled = isStorageStopped();
-    if (id) {
-      setSending(false);
-      if (sent) showKindleStatus(KINDLE_SENT);
-    }
+    if (button) button.disabled = isStorageStopped();
+    if (id) finishSending(sent, omittedImages);
   }
 }
 
-async function handleCollectionExport(current: EpubSelection, send: boolean): Promise<void> {
+async function handleCollectionExport(current: EpubSelection, mode: ExportMode): Promise<void> {
   if (!cachedArticles || current.exporting || !current.size || listIsPreview || sending) return;
-  if (send && !kindleId) return;
-  const id = send ? kindleId : undefined;
+  if (mode !== "download" && !kindleId) return;
+  const id = mode === "download" ? undefined : kindleId;
   let sent = false;
-  if (id) setSending(true);
+  let omittedImages = false;
+  const preparation = id ? startSending(mode) : undefined;
   current.exporting = true;
-  dismissErrorBanner();
+  if (!id) dismissErrorBanner();
   renderFromLocalCache();
   announce("Preparing EPUB.");
   try {
-    const result = await prepareEpubCollection(current, cachedArticles);
+    const result = await prepareEpubCollection(current, cachedArticles, preparation);
     // Cancel, account changes and a new selection all invalidate this export.
     if (selection !== current || isStorageStopped()) return;
     if ("missing" in result) {
@@ -1200,7 +1295,8 @@ async function handleCollectionExport(current: EpubSelection, send: boolean): Pr
       return;
     }
     if (id) {
-      sent = await sendKindle(current.owner, id, result.bytes, result.fileName);
+      omittedImages = !!result.omittedImages;
+      sent = await sendKindle(current.owner, id, result.bytes, result.fileName, omittedImages);
       if (sent && selection === current) closeSelection();
       return;
     }
@@ -1209,6 +1305,11 @@ async function handleCollectionExport(current: EpubSelection, send: boolean): Pr
     announce("EPUB download started.");
   } catch (error) {
     if (selection !== current || isStorageStopped()) return;
+    if (error instanceof ImageAccessCancelled || preparation?.signal.aborted) {
+      showRollbackBanner("No EPUB sent. Image access was cancelled.");
+      return;
+    }
+    if (id && error instanceof ImageTabRequired) return await continueInTab(current.owner, id);
     if (error instanceof ContentOwnerChanged) {
       invalidateEpubAccount();
       return;
@@ -1220,10 +1321,7 @@ async function handleCollectionExport(current: EpubSelection, send: boolean): Pr
         : "Could not export the selected articles. Please try again.",
     );
   } finally {
-    if (id) {
-      setSending(false);
-      if (sent) showKindleStatus(KINDLE_SENT);
-    }
+    if (id) finishSending(sent, omittedImages);
     if (selection === current && !isStorageStopped()) {
       current.exporting = false;
       renderFromLocalCache();

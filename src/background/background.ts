@@ -55,7 +55,7 @@ import {
 } from "../utils/content-store";
 import { TOKEN_CHECK_ALARM_NAME, TokenManager, tokenManager } from "./token-manager";
 import { handleKindle, isKindlePage, popupKindleId } from "./kindle";
-import { KINDLE_SENT, KINDLE_UNKNOWN } from "../utils/kindle";
+import { kindleSentMessage, KINDLE_UNKNOWN } from "../utils/kindle";
 
 /**
  * Validates a URL string. Returns true if valid, false otherwise.
@@ -603,7 +603,11 @@ const handleMessage = Effect.fn("background.message")(function* (
         return invalidRequest("Invalid Kindle request");
       const reply = yield* storagePromise(() => handleKindle(message, localContentOwner));
       if (sending) {
-        void notifyKindleIfClosed(reply.success ? KINDLE_SENT : (reply.error ?? KINDLE_UNKNOWN));
+        void notifyKindleIfClosed(
+          reply.success
+            ? kindleSentMessage(message.payload.omittedImages)
+            : (reply.error ?? KINDLE_UNKNOWN),
+        );
       }
       return reply;
     }

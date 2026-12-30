@@ -19,6 +19,7 @@ const messageSchema = v.variant("type", [
       id: kindleId,
       fileName: v.pipe(v.string(), v.maxLength(256), v.endsWith(".epub")),
       epub: v.pipe(v.string(), v.nonEmpty(), v.maxLength(Math.ceil(KINDLE_LIMIT / 3) * 4)),
+      omittedImages: v.optional(v.boolean()),
     }),
   }),
   v.object({

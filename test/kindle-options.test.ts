@@ -53,6 +53,7 @@ beforeEach(() => {
       querySelector: (selector: string) => ui[selector.slice(1)],
     },
     browser: {
+      storage: { sync: { get: async () => ({ backend: "bookmarks" }) } },
       runtime: {
         getPlatformInfo: async () => ({ os }),
         reload: () => {
@@ -73,6 +74,7 @@ beforeEach(() => {
         },
       },
       permissions: {
+        getAll: async () => ({ origins: ["https://images.test/*", "*://*/*"] }),
         contains: async () => allowed,
         request: async (options: unknown) => {
           changes.push(options);
@@ -141,5 +143,6 @@ test("check the address before sign-in and release the permission upon disconnec
     { type: "connectKindle", payload: { owner, recipient } },
     { type: "disconnectKindle", payload: { id } },
     permission,
+    { origins: ["https://images.test/*"] },
   ]);
 });

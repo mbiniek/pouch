@@ -73,6 +73,8 @@ After that, the browser updates Pouch from the release's `updates.xml` and Quick
 
 Download **`pouch-kindle-windows-x64-<version>.zip`** from [GitHub Releases](https://github.com/mbiniek/pouch/releases/latest). It contains the unpacked Opera extension, `PouchKindle.exe`, instructions and licenses. Follow the [setup instructions](kindle/README.md) to connect Gmail and approve the sender in Amazon. No compiler is needed.
 
+Kindle attachments include [pictures from saved articles](kindle/README.md#pictures-in-kindle-books). Pouch asks for access to new image sites in an Opera tab. Local EPUB downloads make no requests for images.
+
 Each release also includes the standalone `PouchKindle.exe` for helper-only updates and `SHA256SUMS` for both Windows downloads. The helper is unsigned. GitHub’s **Code → Download ZIP** contains source files only.
 
 To test a pull request before release, sign in to GitHub and open its successful run under [Actions → Quality](https://github.com/mbiniek/pouch/actions/workflows/quality.yml). Under **Artifacts**, download `pouch-kindle-windows-x64`. Extract the outer ZIP, then extract the versioned ZIP inside it for the full setup. Only run builds from branches you trust.
