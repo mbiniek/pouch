@@ -7,27 +7,9 @@ import {
 } from "../src/utils/epub";
 import { crc32, createZipStore } from "../src/utils/zip";
 import type { StoredArticleContent } from "../src/utils/content-store";
+import { unzipEntries } from "./helpers/zip";
 
 const text = new TextDecoder();
-
-function unzipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
-  // Minimal reader for the stored (uncompressed) entries this writer emits.
-  const entries = new Map<string, Uint8Array>();
-  let offset = 0;
-  while (offset + 4 <= bytes.length) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset + offset);
-    const signature = view.getUint32(0, true);
-    if (signature !== 0x04034b50) break;
-    const nameLength = view.getUint16(26, true);
-    const extraLength = view.getUint16(28, true);
-    const compressedSize = view.getUint32(18, true);
-    const name = text.decode(bytes.subarray(offset + 30, offset + 30 + nameLength));
-    const dataStart = offset + 30 + nameLength + extraLength;
-    entries.set(name, bytes.subarray(dataStart, dataStart + compressedSize));
-    offset = dataStart + compressedSize;
-  }
-  return entries;
-}
 
 describe("crc32", () => {
   test("matches the standard check value", () => {
@@ -102,6 +84,16 @@ describe("buildEpub", () => {
     const opf = text.decode(entries.get("OEBPS/content.opf")!);
     expect(opf).toContain("<dc:title>https://example.com/article</dc:title>");
     expect(opf).toContain("<dc:language>en</dc:language>");
+  });
+
+  test("a single Kindle attachment keeps its metadata and falls back to safe text without a DOM", () => {
+    const entries = unzipEntries(buildEpub(record(), { linkResources: true }));
+    const chapter = text.decode(entries.get("OEBPS/chapter.xhtml"));
+    expect(chapter).toContain("Body text");
+    expect(chapter).not.toContain("<img");
+    expect(text.decode(entries.get("OEBPS/content.opf"))).toContain(
+      "<dc:creator>Jane Doe</dc:creator>",
+    );
   });
 
   test("regex fallback strips comments, control chars and unsafe URLs", () => {

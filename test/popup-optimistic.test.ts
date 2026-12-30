@@ -142,6 +142,8 @@ for (const id of [
   "select-results",
   "clear-selection",
   "download-collection",
+  "send-collection",
+  "kindle-status",
   "cancel-selection",
 ]) {
   elements.set(id, makeElement(id));
@@ -548,6 +550,7 @@ async function openSelection() {
 
 test("selection spans pages and filters; clearing and cancelling leave articles alone", async () => {
   await openSelection();
+  expect(el("send-collection").hidden).toBe(true);
   expect(checkboxes()).toHaveLength(10);
   expect(checkboxes()[4].disabled).toBe(true);
   expect(el("articles").querySelector(".selection-unavailable")?.textContent).toBe(
@@ -575,6 +578,172 @@ test("selection spans pages and filters; clearing and cancelling leave articles 
   expect(el("selection-bar").hidden).toBe(true);
   expect(el("articles").querySelectorAll(".epub-button")).toHaveLength(1);
   expect(sentMessages.map((msg) => msg.type)).toEqual(["getPopupState"]);
+});
+
+test("a local single download never depends on a remote image, even with Kindle connected", async () => {
+  const [article] = sampleArticles;
+  handleMessage = async () => ({
+    articles: [article],
+    epubOwner: "articles:a",
+    epubUrls: [article.url],
+    kindleId: "A".repeat(26),
+  });
+  const read = spyOn(store, "readExportContent").mockResolvedValue([
+    {
+      url: article.url,
+      html: '<p>Local text</p><img src="https://images.test/photo.jpg" alt="Photo">',
+      text: "Local text",
+      capturedAt: "",
+      title: "Test",
+    },
+  ]);
+  const check = spyOn(store, "checkContentOwner").mockResolvedValue(undefined);
+  const download = spyOn(epub, "downloadEpub").mockImplementation(() => {});
+  try {
+    await domReadyHandler?.();
+    click(el("articles").querySelectorAll(".epub-button")[0]);
+    await Bun.sleep(0);
+    expect(download).toHaveBeenCalledTimes(1);
+    const [bytes, name] = download.mock.calls[0];
+    expect(name).toBe("Test.epub");
+    const book = new TextDecoder().decode(bytes);
+    expect(book).toContain("Local text");
+    expect(book).not.toContain('<img src="https:');
+    expect(sentMessages.map((message) => message.type)).toEqual(["getPopupState"]);
+  } finally {
+    read.mockRestore();
+    check.mockRestore();
+    download.mockRestore();
+  }
+});
+
+test("Kindle sends a single EPUB or one collection, preserves failed selections and ignores double clicks", async () => {
+  const articles = sampleArticles.slice(0, 2);
+  const owner = "articles:a";
+  const kindleId = "A".repeat(26);
+  let success = true;
+  const uploads: { fileName: string; epub: string; owner: string; id: string }[] = [];
+  handleMessage = async (msg) => {
+    if (msg.type === "getPopupState")
+      return { articles, epubOwner: owner, epubUrls: articles.map((a) => a.url), kindleId };
+    if (msg.type === "sendToKindle") {
+      uploads.push(msg.payload as (typeof uploads)[number]);
+      return success ? { success } : { error: "Gmail rate limit reached." };
+    }
+  };
+  const read = spyOn(store, "readExportContent").mockImplementation(async (_, groups) =>
+    groups.map(([url]) => ({
+      url,
+      html: "<p>Body</p>",
+      text: "Body",
+      capturedAt: "",
+      title: "Test",
+    })),
+  );
+  const check = spyOn(store, "checkContentOwner").mockResolvedValue(undefined);
+  const download = spyOn(epub, "downloadEpub").mockImplementation(() => {});
+  try {
+    await domReadyHandler?.();
+    const buttons = el("articles").querySelectorAll(".kindle-button");
+    expect(buttons).toHaveLength(2);
+    click(buttons[0]);
+    click(buttons[1]);
+    await Bun.sleep(0);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toMatchObject({ fileName: "Test.epub", owner, id: kindleId });
+    expect(atob(uploads[0].epub)).toContain("chapter.xhtml");
+    expect(el("kindle-status").textContent).toContain("Gmail accepted");
+    click(el("select-articles"));
+    expect(el("send-collection").disabled).toBe(true);
+    click(el("select-results"));
+    expect(el("send-collection").textContent).toBe("Send to Kindle (2)");
+    success = false;
+    click(el("send-collection"));
+    click(el("send-collection"));
+    expect(el("download-collection").disabled).toBe(true);
+    await Bun.sleep(0);
+    expect(uploads).toHaveLength(2);
+    expect(atob(uploads[1].epub)).toContain("chapter-002.xhtml");
+    expect(el("sr-live").textContent).toContain("Gmail rate limit");
+    expect(el("selection-count").textContent).toBe("2 selected");
+    success = true;
+    click(el("send-collection"));
+    await Bun.sleep(0);
+    expect(el("selection-footer").hidden).toBe(true);
+    expect(uploads).toHaveLength(3);
+    expect(download).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    check.mockRestore();
+    download.mockRestore();
+  }
+});
+
+test("a missing local copy stops Kindle delivery before anything leaves the popup", async () => {
+  await openSelection();
+  click(el("cancel-selection"));
+  const [article] = sampleArticles;
+  handleMessage = async () => ({
+    articles: [article],
+    epubUrls: [article.url],
+    epubOwner: "articles:a",
+    kindleId: "A".repeat(26),
+  });
+  const read = spyOn(store, "readExportContent").mockResolvedValue([undefined]);
+  const check = spyOn(store, "checkContentOwner").mockResolvedValue(undefined);
+  try {
+    await domReadyHandler?.();
+    click(el("select-articles"));
+    click(el("select-results"));
+    click(el("send-collection"));
+    await Bun.sleep(0);
+    expect(el("sr-live").textContent).toContain("No EPUB sent");
+    expect(el("selection-count").textContent).toBe("0 selected");
+    expect(sentMessages.some((msg) => msg.type === "sendToKindle")).toBe(false);
+  } finally {
+    read.mockRestore();
+    check.mockRestore();
+  }
+});
+
+test("changing the Kindle connection during preparation aborts the export and preserves the selection", async () => {
+  const images = await import("../src/popup/epub-images");
+  const articles = sampleArticles.slice(0, 2);
+  const urls = articles.map((article) => article.url);
+  let kindleId = "A".repeat(26);
+  handleMessage = async () => ({
+    articles,
+    epubUrls: urls,
+    epubOwner: "articles:a",
+    kindleId,
+  });
+  const read = spyOn(store, "readExportContent").mockResolvedValue(
+    urls.map((url) => ({ url, html: "<img>", text: "Body", capturedAt: "" })),
+  );
+  const started = Promise.withResolvers<AbortSignal>();
+  const prepare = spyOn(images, "buildKindleBook").mockImplementation(async (_, __, { signal }) => {
+    started.resolve(signal);
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    signal.throwIfAborted();
+    throw new Error("Expected cancellation");
+  });
+  try {
+    await domReadyHandler?.();
+    click(el("select-articles"));
+    click(el("select-results"));
+    click(el("send-collection"));
+    const signal = await started.promise;
+    kindleId = "B".repeat(26);
+    storageChanged({ kindleConnection: { newValue: { id: kindleId } } }, "local");
+    await Bun.sleep(0);
+    expect(signal.aborted).toBe(true);
+    expect(sentMessages.some((msg) => msg.type === "sendToKindle")).toBe(false);
+    expect(el("selection-count").textContent).toBe("2 selected");
+    expect(el("send-collection").disabled).toBe(false);
+  } finally {
+    read.mockRestore();
+    prepare.mockRestore();
+  }
 });
 
 test("double clicking exports once, in list order, including a hidden selection", async () => {

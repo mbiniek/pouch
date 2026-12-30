@@ -54,6 +54,8 @@ import {
   listStoredContentKeys,
 } from "../utils/content-store";
 import { TOKEN_CHECK_ALARM_NAME, TokenManager, tokenManager } from "./token-manager";
+import { handleKindle, isKindlePage, popupKindleId } from "./kindle";
+import { kindleSentMessage, KINDLE_UNKNOWN } from "../utils/kindle";
 
 /**
  * Validates a URL string. Returns true if valid, false otherwise.
@@ -572,7 +574,17 @@ const captureArticleContent = (tabId: number | undefined, url: string) =>
     return ready === ownerUpdate && owner === contentOwner(settings) ? capture.content : undefined;
   });
 
-const handleMessage = Effect.fn("background.message")(function* (rawMessage: unknown) {
+function localContentOwner() {
+  const settings = initializedSettings;
+  return settings && backendKeepsLocalContent(settings.backend)
+    ? contentOwner(settings)
+    : undefined;
+}
+
+const handleMessage = Effect.fn("background.message")(function* (
+  rawMessage: unknown,
+  sender: browser.runtime.MessageSender,
+) {
   const message = yield* Effect.try({
     try: () => parseRuntimeMessage(rawMessage),
     catch: () => new InvalidRequest(),
@@ -582,6 +594,27 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
   yield* startup;
   yield* storageHealthy;
   switch (message.type) {
+    case "getKindleStatus":
+    case "connectKindle":
+    case "connectKindleScript":
+    case "disconnectKindle":
+    case "sendToKindle": {
+      const sending = message.type === "sendToKindle";
+      if (
+        (!IS_CHROMIUM && message.type === "connectKindle") ||
+        !isKindlePage(sender, sending ? "popup" : "options")
+      )
+        return invalidRequest("Invalid Kindle request");
+      const reply = yield* storagePromise(() => handleKindle(message, localContentOwner));
+      if (sending) {
+        void notifyKindleIfClosed(
+          reply.success
+            ? kindleSentMessage(message.payload.omittedImages)
+            : (reply.error ?? KINDLE_UNKNOWN),
+        );
+      }
+      return reply;
+    }
     case "saveSettings":
       return yield* saveSettingsMessage(
         message.payload.settings,
@@ -639,33 +672,36 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       const repository = yield* getArticlesRepository;
       const url = message.payload.url?.trim();
       const validUrl = url && isValidHttpUrl(url) ? url : undefined;
-      const settings = initializedSettings;
       // Only local backends expose an opaque owner key. Never send credentials
       // or identify the account from the potentially stale first-page preview.
-      const epubOwner =
-        settings && backendKeepsLocalContent(settings.backend) ? contentOwner(settings) : undefined;
+      const epubOwner = localContentOwner();
       const updating = ownerUpdate;
-      const [articles, savedArticle, pendingSaves, syncProblem, epubUrls] = yield* Effect.all(
-        [
-          repository.getAllSortedArticles,
-          validUrl ? repository.findSaved(validUrl) : Effect.void,
-          repository.getPendingSaveStatuses,
-          repository.getSyncProblem.pipe(Effect.orElseSucceed(() => undefined)),
-          epubOwner
-            ? Effect.promise(async () => {
-                await updating;
-                if ((await getStoredContentOwner()) !== epubOwner) return undefined;
-                return listStoredContentKeys();
-              })
-            : Effect.void,
-        ],
-        { concurrency: "unbounded" },
-      );
+      const [articles, savedArticle, pendingSaves, syncProblem, epubUrls, kindleId] =
+        yield* Effect.all(
+          [
+            repository.getAllSortedArticles,
+            validUrl ? repository.findSaved(validUrl) : Effect.void,
+            repository.getPendingSaveStatuses,
+            repository.getSyncProblem.pipe(Effect.orElseSucceed(() => undefined)),
+            epubOwner
+              ? Effect.promise(async () => {
+                  await updating;
+                  if ((await getStoredContentOwner()) !== epubOwner) return undefined;
+                  return listStoredContentKeys();
+                })
+              : Effect.void,
+            epubOwner && isKindlePage(sender, "popup")
+              ? Effect.promise(() => popupKindleId(epubOwner))
+              : Effect.void,
+          ],
+          { concurrency: "unbounded" },
+        );
       return {
         diagnostic: getStorageDiagnostic() ?? null,
         articles,
         epubUrls: updating === ownerUpdate ? epubUrls : undefined,
         epubOwner: updating === ownerUpdate && epubUrls ? epubOwner : undefined,
+        kindleId: updating === ownerUpdate && epubUrls ? kindleId : undefined,
         savedArticle,
         pendingSaves,
         syncProblem,
@@ -704,12 +740,13 @@ const BROADCAST_MESSAGE_TYPES = new Set([
   "mutationRollback",
   "saveDeferred",
   "fatalStorage",
+  "kindleDeliveryFinished",
 ]);
 
 browser.runtime.onMessage.addListener(
   (
     rawMessage: unknown,
-    _sender: browser.runtime.MessageSender,
+    sender: browser.runtime.MessageSender,
     sendResponse: (response?: unknown) => void,
   ): boolean | undefined => {
     if (
@@ -721,7 +758,7 @@ browser.runtime.onMessage.addListener(
     ) {
       return undefined;
     }
-    void runOperation(handleMessage(rawMessage))
+    void runOperation(handleMessage(rawMessage, sender))
       .catch((error: unknown) => {
         logger.error("Error handling message:", error);
         return errorResponse(error);
@@ -843,6 +880,18 @@ function broadcastRuntimeMessage(message: Record<string, unknown>): Promise<bool
 async function notifyRollbackIfPopupClosed(operation: string, error: Error): Promise<void> {
   const handled = await (lastRollbackHandledByPopup ?? Promise.resolve(false));
   if (!handled) notifyError(operation, error);
+}
+
+async function notifyKindleIfClosed(message: string): Promise<void> {
+  if (await broadcastRuntimeMessage({ type: "kindleDeliveryFinished" })) return;
+  await browser.notifications
+    .create("pouch-kindle", {
+      type: "basic",
+      iconUrl: NOTIFICATION_ICON,
+      title: "Pouch — Send to Kindle",
+      message,
+    })
+    .catch(() => {});
 }
 
 const refreshTabsForRollback = (url: string) =>

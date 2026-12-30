@@ -159,10 +159,15 @@ body {
 
   button {
     min-height: 34px;
+    padding-inline: 5px;
+  }
+
+  #download-collection,
+  #send-collection {
+    flex: 1;
   }
 
   #download-collection {
-    flex: 1;
     background-color: light-dark(#3f51b5, #9fa8da);
     color: light-dark(white, #151931);
     font-weight: 600;
@@ -170,6 +175,65 @@ body {
     &:hover:not(:disabled) {
       filter: brightness(1.09);
     }
+  }
+}
+
+#kindle-status {
+  color: var(--text-color);
+  background-color: var(--surface-hover-color);
+  padding: 8px 12px;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+.kindle-tab {
+  margin: clamp(0px, (100vh - 600px) / 2, 4rem) auto;
+  background-color: var(--surface-hover-color);
+
+  body {
+    box-shadow: 0 2px 12px rgb(0 0 0 / 15%);
+  }
+}
+
+#image-access {
+  margin: auto;
+  width: 392px;
+  padding: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background-color: var(--surface-color);
+  color: var(--text-color);
+  font-size: 0.85rem;
+  line-height: 1.5;
+
+  &::backdrop {
+    background: rgb(0 0 0 / 40%);
+  }
+
+  h2 {
+    font-size: 1rem;
+  }
+
+  p {
+    margin: 8px 0;
+  }
+
+  #image-sites,
+  #image-book {
+    max-height: 10em;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+
+  .selection-actions {
+    justify-content: flex-end;
+    padding: 8px 0 0;
+  }
+
+  #allow-images {
+    color: white;
+    background-color: #3f51b5;
   }
 }
 
@@ -404,7 +468,9 @@ label.article {
   }
 }
 
-.epub-button {
+.epub-button,
+.kindle-button {
+  margin-right: 4px;
   background: transparent;
   border: 1px solid var(--subtle-border-color);
   color: var(--secondary-color);
