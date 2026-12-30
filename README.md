@@ -61,7 +61,7 @@ builds the same source for Chromium as two MV3 extensions in `dist/packages`:
 
 Load both unpacked (`chrome://extensions`, developer mode, "Load unpacked" on each folder). The `key`s in their manifests fix their IDs, which the two use to find each other (`src/utils/chromium.ts`). Code that differs between the builds checks `IS_CHROMIUM`. The Chromium build has its own extension ID, so its settings start empty. Releases attach both packages.
 
-Releases also attach both as signed `.crx` files that update themselves. To install them in an ungoogled-chromium-based browser such as Helium:
+The upstream project also publishes signed `.crx` files that update themselves. Forks publish unsigned browser ZIPs without the upstream signing keys. To install the upstream builds in an ungoogled-chromium-based browser such as Helium:
 
 1. Download `pouch-chromium-<version>.crx` and, if you want the toolbar button, `pouch-quick-actions-chromium-<version>.crx` from the [latest release](https://github.com/zakius/pouch/releases/latest).
 2. Set `chrome://flags/#extension-mime-request-handling` to "Always prompt for install".
@@ -71,7 +71,11 @@ After that, the browser updates Pouch from the release's `updates.xml` and Quick
 
 ### Send to Kindle for Opera on Windows
 
-Run `bun run package:kindle` with Bun, `zip` and Go 1.26 or newer. This builds Chromium and cross-compiles the standalone Windows helper. Extract `dist/packages/pouch-kindle-windows-x64-<version>.zip` and follow the [setup instructions](kindle/README.md) to load `pouch/` in Opera, connect a Google OAuth Desktop app and approve the sender in Amazon. The regular extension builds work without Go.
+Download **`pouch-kindle-windows-x64-<version>.zip`** from [GitHub Releases](https://github.com/mbiniek/pouch/releases/latest). It contains the unpacked Opera extension, `PouchKindle.exe`, instructions and licenses. Follow the [setup instructions](kindle/README.md) to connect Gmail and approve the sender in Amazon. No compiler is needed.
+
+Each release also includes the standalone `PouchKindle.exe` for helper-only updates and `SHA256SUMS` for both Windows downloads. The helper is unsigned. GitHub’s **Code → Download ZIP** contains source files only.
+
+To build both downloads in `dist/packages/`, run `bun run package:kindle` with Bun, `zip` and Go 1.26 or newer. The regular extension builds work without Go.
 
 Run `go test ./...` from `kindle/` to exercise the helper with simulated Google responses, including the loopback sign-in and MIME upload. On Windows this also tests DPAPI with a temporary registry key. The extension tests run with `bun run test`.
 

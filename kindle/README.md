@@ -12,7 +12,7 @@ Use the Chromium build of Pouch in a current version of **Opera on Windows x64**
 
 ## 2. Install the helper and load Pouch
 
-1. Extract the Windows ZIP into a permanent folder. This is an unsigned test build; use a copy from a trusted source. Keep the original `PouchKindle.exe` for uninstalling. No Go installation or administrator privileges are required to run it.
+1. Download `pouch-kindle-windows-x64-<version>.zip` from [GitHub Releases](https://github.com/mbiniek/pouch/releases/latest) and extract it into a permanent folder. It includes the unsigned `PouchKindle.exe`. Keep this copy for uninstalling. No Go installation or administrator privileges are required to run it. To verify the download, compare the result of `Get-FileHash .\PouchKindle.exe -Algorithm SHA256` in PowerShell with the `PouchKindle.exe` entry in that release’s `SHA256SUMS`.
 2. Open PowerShell in the extracted folder. Substitute the full path to your Google client JSON:
 
    ```powershell
@@ -38,7 +38,7 @@ Keep the popup open while it prepares the book. Once the background worker has t
 
 - To change the sender, recipient or Pouch account, click **Disconnect** in Settings first. This clears the local connection, removes the helper’s stored tokens, requests revocation at Google and releases the optional browser permission. If revocation fails or the original browser profile is gone, remove access in [your Google Account](https://myaccount.google.com/connections).
 - If permission was revoked, enable the helper again. If the helper is missing, reinstall it with the original client JSON, reopen Settings and disconnect any stale connection. If Google access expired, disconnect and reconnect.
-- To update the helper, run `install` with the same OAuth client from the new extracted folder. To remove it, disconnect first, then run this command from the **extracted** folder:
+- To update just the helper, download `PouchKindle.exe` from the release and run `install` again with the same OAuth client. To remove it, disconnect first, then run this command from the **extracted** folder:
 
   ```powershell
   .\PouchKindle.exe uninstall

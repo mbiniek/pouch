@@ -1,10 +1,12 @@
 import { $ } from "bun";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { version } from "../src/manifest.json";
 
-// Keep Go and the Windows helper out of the ordinary browser builds.
-await $`bun run package:chromium`;
+// The release build bumps the version in the child process. Read the resulting
+// manifest, so the ZIP name always matches the extension it contains.
+const flags = process.argv.includes("--bump") ? ["--bump"] : [];
+await $`bun run package:chromium ${flags}`;
+const { version } = await Bun.file("dist/chromium/pouch/manifest.json").json();
 const dir = resolve("dist/kindle");
 const exe = join(dir, "PouchKindle.exe");
 await mkdir(dir, { recursive: true });
@@ -36,4 +38,5 @@ const archive = resolve(`dist/packages/pouch-kindle-windows-x64-${version}.zip`)
 await rm(archive, { force: true });
 await $`zip -qr ${archive} pouch`.cwd("dist/chromium");
 await $`zip -qj ${archive} ${exe} ${join(dir, "NOTICE.txt")} LICENSE kindle/README.md`;
+await copyFile(exe, "dist/packages/PouchKindle.exe");
 console.log(`Created ${archive}`);
