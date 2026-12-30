@@ -45,6 +45,28 @@ section {
   border-radius: 4px;
 }
 
+#kindle {
+  margin: 24px 0 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+
+  h2 {
+    margin-top: 0;
+  }
+
+  p {
+    margin: 10px 0;
+  }
+
+  a {
+    color: light-dark(#196394, #8ecdf8);
+  }
+
+  .error {
+    color: light-dark(#ae3126, #ff9990);
+  }
+}
+
 h2 {
   margin: 20px 0 10px;
   font-size: 18px;

@@ -104,6 +104,16 @@ describe("buildEpub", () => {
     expect(opf).toContain("<dc:language>en</dc:language>");
   });
 
+  test("a single Kindle attachment keeps its metadata and falls back to safe text without a DOM", () => {
+    const entries = unzipEntries(buildEpub(record(), { linkResources: true }));
+    const chapter = text.decode(entries.get("OEBPS/chapter.xhtml"));
+    expect(chapter).toContain("Body text");
+    expect(chapter).not.toContain("<img");
+    expect(text.decode(entries.get("OEBPS/content.opf"))).toContain(
+      "<dc:creator>Jane Doe</dc:creator>",
+    );
+  });
+
   test("regex fallback strips comments, control chars and unsafe URLs", () => {
     const entries = unzipEntries(
       buildEpub(
