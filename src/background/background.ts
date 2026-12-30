@@ -48,7 +48,12 @@ import {
 } from "./articles-repository";
 import { extractArticleContent } from "./content-extract";
 import { backendKeepsLocalContent, backendNeedsContentCapture } from "../utils/content-policy";
-import { listStoredContentKeys } from "../utils/content-store";
+import {
+  clearStoredContent,
+  getStoredContentOwner,
+  setStoredContentOwner,
+  listStoredContentKeys,
+} from "../utils/content-store";
 import { TOKEN_CHECK_ALARM_NAME, TokenManager, tokenManager } from "./token-manager";
 
 /**
@@ -230,8 +235,7 @@ const startup = Effect.runSync(
       if (prefetched.settings) {
         logger.setLevel(prefetched.settings.logLevel);
         if (!initializedSettings) {
-          articlesRepository.initialize(prefetched.settings);
-          initializedSettings = prefetched.settings;
+          initializeRepository(prefetched.settings);
           if (prefetched.accountKeys && prefetched.accountKeys.articles in prefetched.localData) {
             articlesRepository.seedArticles(
               prefetched.settings,
@@ -294,8 +298,7 @@ const getArticlesRepository = Effect.gen(function* () {
     const settings = yield* readSettings;
     // saveSettings or storage.onChanged may have initialized it with newer settings meanwhile.
     if (!initializedSettings) {
-      articlesRepository.initialize(settings);
-      initializedSettings = settings;
+      initializeRepository(settings);
     }
   }
   return articlesRepository;
@@ -336,6 +339,39 @@ function serverIdentity(backend: Settings["backend"], url: string) {
   if (backend === "linkace") return base.replace(/\/api\/v2$/i, "");
   if (backend === "linkwarden" || backend === "karakeep") return base.replace(/\/api\/v1$/, "");
   return base;
+}
+
+// Match credentialChange: Wallabag identifies users by server and username.
+// Token-only services expose no user ID. Transfer their marker only on a
+// confirmed rotation, so another account on the same server stays isolated.
+function contentOwner(settings: Settings) {
+  const { backend, apiConfig } = settings;
+  if (backend === "wallabag")
+    return JSON.stringify([backend, serverIdentity(backend, apiConfig.url), apiConfig.username]);
+  if (backend === "karakeep" || backend === "linkace" || backend === "linkwarden") {
+    return getAccountStorageKeys({
+      ...settings,
+      apiConfig: { url: serverIdentity(backend, apiConfig.url), token: apiConfig.token.trim() },
+    }).articles;
+  }
+  return getAccountStorageKeys(settings).articles;
+}
+
+let ownerUpdate = Promise.resolve();
+function initializeRepository(settings: Settings, transferFrom?: Settings) {
+  articlesRepository.initialize(settings);
+  initializedSettings = settings;
+  const scope = contentOwner(settings);
+  ownerUpdate = ownerUpdate
+    .then(async () => {
+      const owner = await getStoredContentOwner();
+      if (owner === scope) return;
+      if (!transferFrom || owner !== contentOwner(transferFrom)) await clearStoredContent();
+      await setStoredContentOwner(scope);
+    })
+    .catch((error) => {
+      logger.warn("Failed to scope stored article content:", error);
+    });
 }
 
 function credentialChange(old: Settings, next: Settings) {
@@ -388,6 +424,10 @@ const saveSettingsMessage = Effect.fn("background.saveSettings")(function* (
       if (accountChanged && identity === "unknown" && !confirmed && initializedSettings) {
         const pending = yield* articlesRepository.getPendingSaveStatuses;
         if (Object.keys(pending).length) return { success: false, confirmQueue: queue };
+        if (backendKeepsLocalContent(oldSettings.backend)) {
+          const copies = yield* Effect.promise(() => listStoredContentKeys().catch(() => []));
+          if (copies.length) return { success: false, confirmQueue: queue };
+        }
       }
       const preserve =
         accountChanged &&
@@ -403,8 +443,7 @@ const saveSettingsMessage = Effect.fn("background.saveSettings")(function* (
           Effect.sync(() => {
             // Retire a replaced account before cleanup: its late writes must not recreate removed keys.
             // The same account keeps its in-flight work and only takes the new settings.
-            articlesRepository.initialize(settings);
-            initializedSettings = settings;
+            initializeRepository(settings, preserve ? oldSettings : undefined);
           }),
         ),
         Effect.ensuring(
@@ -489,8 +528,7 @@ const handleSyncSettingsChange = (changes: Record<string, browser.storage.Storag
       }
       yield* storageHealthy;
       const change = Effect.sync(() => {
-        articlesRepository.initialize(settings);
-        initializedSettings = settings;
+        initializeRepository(settings);
       });
       if (accountChanged && previous && credentialChange(previous, settings) === "same") {
         yield* articlesRepository.rotateCredentials(previous, settings, change);
@@ -520,13 +558,14 @@ const handleSyncSettingsChange = (changes: Record<string, browser.storage.Storag
  * (local storage or content upload). Extraction is best-effort: any failure
  * yields undefined and the save proceeds without content.
  */
-const captureArticleContent = (tabId: number | undefined) =>
+const captureArticleContent = (tabId: number | undefined, url: string) =>
   Effect.gen(function* () {
     const backend = initializedSettings?.backend;
     if (tabId === undefined || !backend || !backendNeedsContentCapture(backend)) {
       return undefined;
     }
-    return yield* extractArticleContent(tabId);
+    const capture = yield* extractArticleContent(tabId);
+    return capture?.pageUrl.trim() === url ? capture.content : undefined;
   });
 
 const handleMessage = Effect.fn("background.message")(function* (rawMessage: unknown) {
@@ -559,7 +598,7 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       const tab = tabs[0];
       const content =
         tab?.id !== undefined && tab.url?.trim() === url
-          ? yield* captureArticleContent(tab.id)
+          ? yield* captureArticleContent(tab.id, url)
           : undefined;
       const { article } = yield* repository.saveArticleOptimistic(
         { url, title, ...(content ? { content } : {}) },
@@ -597,16 +636,15 @@ const handleMessage = Effect.fn("background.message")(function* (rawMessage: unk
       const url = message.payload.url?.trim();
       const validUrl = url && isValidHttpUrl(url) ? url : undefined;
       const backend = initializedSettings?.backend;
-      const epubUrls =
-        backend && backendKeepsLocalContent(backend)
-          ? yield* Effect.promise(() => listStoredContentKeys().catch(() => [] as string[]))
-          : [];
-      const [articles, savedArticle, pendingSaves, syncProblem] = yield* Effect.all(
+      const [articles, savedArticle, pendingSaves, syncProblem, epubUrls] = yield* Effect.all(
         [
           repository.getAllSortedArticles,
           validUrl ? repository.findSaved(validUrl) : Effect.void,
           repository.getPendingSaveStatuses,
           repository.getSyncProblem.pipe(Effect.orElseSucceed(() => undefined)),
+          backend && backendKeepsLocalContent(backend)
+            ? Effect.promise(() => listStoredContentKeys().catch(() => [] as string[]))
+            : Effect.void,
         ],
         { concurrency: "unbounded" },
       );
@@ -896,6 +934,7 @@ browser.notifications.onClicked.addListener((notificationId) => {
   }
 });
 const inFlightToggles = new Set<string>();
+const clickDeadlines = new Map<string, number>();
 /** A second toggle this soon is a double click; a later one undoes the first, even a slow one. */
 const DOUBLE_CLICK_MS = 500;
 const togglePageSave = (tab: Tab) =>
@@ -906,14 +945,24 @@ const togglePageSave = (tab: Tab) =>
       return;
     }
     const keys = tab.id !== undefined ? [`tab:${tab.id}`, `url:${url}`] : [`url:${url}`];
+    // Debounce at click time. Captures can finish in either order, even
+    // after the first mutation has already released its lock.
     const clickedAt = Date.now();
+    if (keys.some((key) => clickedAt < (clickDeadlines.get(key) ?? 0))) return;
+    const deadline = clickedAt + DOUBLE_CLICK_MS;
+    for (const key of keys) clickDeadlines.set(key, deadline);
+    setTimeout(() => {
+      for (const key of keys) {
+        if (clickDeadlines.get(key) === deadline) clickDeadlines.delete(key);
+      }
+    }, DOUBLE_CLICK_MS);
     const repository = yield* getArticlesRepository;
     // Content extraction reads the live DOM and can wait on a still-loading
     // page, so it runs before the toggle lock: a second click must not sit
     // behind an in-flight capture. The locked section re-checks the saved
     // state, so a flip during capture just discards the extraction.
     const preExisting = yield* repository.findSaved(url);
-    const earlyContent = preExisting ? undefined : yield* captureArticleContent(tab.id);
+    const earlyContent = preExisting ? undefined : yield* captureArticleContent(tab.id, url);
     const mutation = yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         if (keys.some((key) => inFlightToggles.has(key))) {
@@ -967,12 +1016,7 @@ const togglePageSave = (tab: Tab) =>
       (acquired) =>
         acquired
           ? Effect.sync(() => {
-              setTimeout(
-                () => {
-                  for (const key of keys) inFlightToggles.delete(key);
-                },
-                Math.max(0, DOUBLE_CLICK_MS - (Date.now() - clickedAt)),
-              );
+              for (const key of keys) inFlightToggles.delete(key);
             })
           : Effect.void,
     );

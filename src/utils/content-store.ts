@@ -171,7 +171,7 @@ export async function deleteStoredContent(
 /** Every stored URL key; used by the popup to decide which articles offer EPUB. */
 export async function listStoredContentKeys(): Promise<string[]> {
   const keys = await run<IDBValidKey[]>("readonly", (store) => store.getAllKeys());
-  return (keys ?? []).filter((key): key is string => typeof key === "string");
+  return (keys ?? []).filter((key): key is string => typeof key === "string" && key !== OWNER_KEY);
 }
 
 export async function clearStoredContent(): Promise<void> {

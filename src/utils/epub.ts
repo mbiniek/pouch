@@ -4,7 +4,7 @@ import { createZipStore } from "./zip";
 /**
  * Builds a single-article EPUB 3 from a stored Readability capture. Entries
  * are stored uncompressed; remote images keep their URLs (readers fetch them
- * when online). No DOM is used so this runs in the popup and stays testable.
+ * when online). The popup uses DOM parsing and XML serialization.
  */
 
 const DROP_TAGS =
@@ -15,7 +15,7 @@ const COMMENT_TAG = /<!--[\s\S]*?-->/g;
 // XML 1.0 legal chars only: tab, LF, CR and #x20-#xD7FF etc. Everything below
 // #x20 except tab/LF/CR is illegal and must go before serialization.
 // eslint-disable-next-line no-control-regex -- stripping control chars is the point
-const XML_ILLEGAL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
+const XML_ILLEGAL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu;
 const ON_ATTR = /\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
 const JS_URL =
   /(href|src)\s*=\s*(["']?)\s*j[\t\n\r]*a[\t\n\r]*v[\t\n\r]*a[\t\n\r]*s[\t\n\r]*c[\t\n\r]*r[\t\n\r]*i[\t\n\r]*p[\t\n\r]*t[\t\n\r]*:[^"'>\s]*\2/gi;
@@ -126,9 +126,10 @@ const VOID_OPEN = new RegExp(`<(${VOID_TAGS})((?:"[^"]*"|'[^']*'|[^'">])*)>`, "g
 const VOID_CLOSE = new RegExp(`</(?:${VOID_TAGS})\\s*>`, "gi");
 
 /** Converts sanitized article HTML into an XHTML fragment. */
-function toXhtmlFragment(html: string): string {
-  const dom = toXhtmlFragmentDom(html);
-  if (dom !== undefined) return dom;
+function toXhtmlFragment(html: string, text: string): string {
+  if (typeof DOMParser !== "undefined") {
+    return toXhtmlFragmentDom(html) ?? `<p>${escapeXml(text)}</p>`;
+  }
   return sanitizeArticleHtml(html)
     .replace(VOID_CLOSE, "")
     .replace(VOID_OPEN, (_match, tag: string, attrs: string) => {
@@ -140,6 +141,7 @@ function toXhtmlFragment(html: string): string {
 
 const escapeXml = (text: string): string =>
   text
+    .replace(XML_ILLEGAL_CHARS, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -228,7 +230,7 @@ export function buildEpub(record: StoredArticleContent): Uint8Array {
       : "",
     record.siteName ? `<p class="site">${escapeXml(record.siteName)}</p>` : "",
   ].join("");
-  const chapterBody = `<h1>${escapeXml(title)}</h1>${meta}<div class="article">${toXhtmlFragment(record.html)}</div>`;
+  const chapterBody = `<h1>${escapeXml(title)}</h1>${meta}<div class="article">${toXhtmlFragment(record.html, record.text)}</div>`;
 
   return createZipStore([
     { name: "mimetype", data: "application/epub+zip" },

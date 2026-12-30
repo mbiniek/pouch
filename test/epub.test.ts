@@ -59,6 +59,14 @@ const record = (overrides: Partial<StoredArticleContent> = {}): StoredArticleCon
 });
 
 describe("buildEpub", () => {
+  test("strips illegal XML characters from metadata without losing supplementary characters", () => {
+    const title = "A\u0001\uFFFE\uFFFF\uD800 & \uDC00📚";
+    const entries = unzipEntries(buildEpub(record({ title })));
+    for (const file of ["chapter.xhtml", "nav.xhtml", "content.opf"]) {
+      expect(text.decode(entries.get(`OEBPS/${file}`))).toContain("A &amp; 📚");
+    }
+  });
+
   test("produces the required EPUB 3 container files", () => {
     const entries = unzipEntries(buildEpub(record()));
     expect(text.decode(entries.get("mimetype")!)).toBe("application/epub+zip");

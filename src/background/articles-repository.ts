@@ -32,14 +32,7 @@ import {
   backendKeepsLocalContent,
   backendNeedsContentCapture,
 } from "../utils/content-policy";
-import {
-  clearStoredContent,
-  deleteStoredContent,
-  findStoredContent,
-  getStoredContentOwner,
-  putStoredContent,
-  setStoredContentOwner,
-} from "../utils/content-store";
+import { deleteStoredContent, findStoredContent, putStoredContent } from "../utils/content-store";
 import { logger } from "../utils/logger";
 import { POPUP_PREVIEW_KEY, newestArticles, type PopupPreview } from "../utils/popup-preview";
 import type { Settings } from "../utils/settings";
@@ -576,27 +569,6 @@ export class ArticlesRepository {
       remoteLocks: new Map(),
       inFlightMutations: new Set(),
     };
-    this.syncContentOwner(settings);
-  }
-
-  /**
-   * Captured content is keyed by URL only, so it belongs to one account. The
-   * owner marker lives inside the content DB itself because the repository is
-   * memory-only: a cold-started worker (Chromium MV3) or an account/backend
-   * switch must not inherit the previous owner's captures — a Wallabag save
-   * could otherwise upload a stale body for a URL it never captured.
-   */
-  private syncContentOwner(settings: Settings): void {
-    const scope = getAccountStorageKeys(settings).articles;
-    void (async () => {
-      try {
-        if ((await getStoredContentOwner()) === scope) return;
-        await clearStoredContent();
-        await setStoredContentOwner(scope);
-      } catch (error) {
-        logger.warn("Failed to scope stored article content:", error);
-      }
-    })();
   }
 
   /** Stops the account's work when its settings no longer apply; the next `initialize` starts anew. */

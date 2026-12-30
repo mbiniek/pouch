@@ -32,23 +32,13 @@ const pick = (value: unknown): string | undefined =>
 const extract = (): Record<string, unknown> | null => {
   try {
     if (typeof Readability !== "function") return null;
+    if (typeof isProbablyReaderable === "function" && !isProbablyReaderable(document)) return null;
     let article: ReadabilityArticle | null = null;
     // Readability.parse() mutates its input document, so each attempt gets a
     // fresh clone — the page the user is looking at must stay untouched.
     // The default 500-character threshold rejects short but real articles;
-    // retry with no threshold, but only when the page actually looks like an
-    // article — charThreshold: 0 would otherwise turn homepages and app
-    // shells into "articles".
+    // retry without it on a fresh clone.
     for (const options of [undefined, { charThreshold: 0 }] as const) {
-      if (options !== undefined) {
-        try {
-          if (typeof isProbablyReaderable !== "function" || !isProbablyReaderable(document)) {
-            return null;
-          }
-        } catch {
-          return null;
-        }
-      }
       const clone = document.cloneNode(true) as Document;
       article = new Readability(clone, options).parse();
       if (article?.content) break;
@@ -56,6 +46,7 @@ const extract = (): Record<string, unknown> | null => {
     }
     if (!article?.content || article.content.length > MAX_HTML_LENGTH) return null;
     return {
+      pageUrl: location.href,
       title: pick(article.title),
       byline: pick(article.byline),
       excerpt: pick(article.excerpt),

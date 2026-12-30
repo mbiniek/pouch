@@ -8,10 +8,13 @@ const SCRIPT_FILES = [
   "content/extract.js",
 ] as const;
 
-const toContent = (value: unknown): ArticleContent | undefined => {
+type Capture = { pageUrl: string; content: ArticleContent };
+
+const toContent = (value: unknown): Capture | undefined => {
   if (typeof value !== "object" || value === null) return undefined;
   const record = value as Record<string, unknown>;
   if (typeof record.html !== "string" || !record.html) return undefined;
+  if (typeof record.pageUrl !== "string") return undefined;
   const content: ArticleContent = {
     html: record.html,
     text: typeof record.text === "string" ? record.text : "",
@@ -20,7 +23,7 @@ const toContent = (value: unknown): ArticleContent | undefined => {
     const field = record[key];
     if (typeof field === "string" && field) content[key] = field;
   }
-  return content;
+  return { pageUrl: record.pageUrl, content };
 };
 
 interface InjectionResult {
@@ -34,7 +37,7 @@ interface ScriptingApi {
   }): Promise<InjectionResult[]>;
 }
 
-const extract = async (tabId: number): Promise<ArticleContent | undefined> => {
+const extract = async (tabId: number): Promise<Capture | undefined> => {
   if (IS_CHROMIUM) {
     const scripting = (browser as unknown as { scripting?: ScriptingApi }).scripting;
     if (!scripting?.executeScript) return undefined;
@@ -65,7 +68,7 @@ const EXTRACTION_TIMEOUT_MS = 8_000;
  * rather than failing; the race keeps a hung injection from delaying the
  * durable save commit.
  */
-export const extractArticleContent = (tabId: number): Effect.Effect<ArticleContent | undefined> =>
+export const extractArticleContent = (tabId: number): Effect.Effect<Capture | undefined> =>
   Effect.promise(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<undefined>((resolve) => {

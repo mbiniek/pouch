@@ -8,7 +8,7 @@ import "../utils/chromium";
 import type { Article } from "../types/common";
 import { logger } from "../utils/logger";
 import { isPopupPreview, POPUP_PAGE_SIZE, POPUP_PREVIEW_KEY } from "../utils/popup-preview";
-import { findStoredContent } from "../utils/content-store";
+import { findStoredContent, listStoredContentKeys } from "../utils/content-store";
 import { buildEpub, epubFileName } from "../utils/epub";
 
 const searchInput = document.getElementById("search") as HTMLInputElement | null;
@@ -45,7 +45,7 @@ let cachedArticles: Article[] | undefined;
 let cachedHaystacks: string[] | undefined;
 let pendingSaveStatuses: Record<string, { needsAttention: boolean; lastError?: string }> = {};
 /** URLs with a stored readable copy; only populated for backends that keep content locally. */
-let epubUrlSet = new Set<string>();
+let epubUrlSet: Set<string> | undefined;
 let normalizeOnCompare = false;
 let listenersBound = false;
 let localPendingSeq = 0;
@@ -142,7 +142,7 @@ function articleContentUrls(article: Article): string[] {
 }
 
 function articleHasEpub(article: Article): boolean {
-  return articleContentUrls(article).some((u) => epubUrlSet.has(u));
+  return articleContentUrls(article).some((u) => epubUrlSet?.has(u));
 }
 
 function findMatchingArticleInCache(url: string): Article | undefined {
@@ -232,15 +232,14 @@ function renderFromLocalCache(): void {
 // Content lands in IndexedDB during admitSave, before the remote save
 // confirms, so the EPUB button set is refreshed on save/delete events too.
 async function refreshEpubUrls(): Promise<void> {
+  const previous = epubUrlSet;
+  if (!previous) return;
   try {
-    const response = (await browser.runtime.sendMessage({
-      type: "getPopupState",
-      payload: {},
-    })) as PopupStateResponse | undefined;
-    if (response?.epubUrls) {
-      epubUrlSet = new Set(response.epubUrls);
-      if (cachedArticles) renderFromLocalCache();
-    }
+    const urls = await listStoredContentKeys();
+    if (previous !== epubUrlSet) return;
+    previous.clear();
+    for (const url of urls) previous.add(url);
+    if (cachedArticles) renderFromLocalCache();
   } catch {
     // The button set is cosmetic; a missed refresh self-heals on reopen.
   }
@@ -402,7 +401,7 @@ async function refreshLocalSnapshot(): Promise<void> {
     if (showStorageDiagnostic(response) || isStorageStopped()) return;
     if (response && Array.isArray(response.articles)) {
       cachedArticles = response.articles;
-      epubUrlSet = new Set(response.epubUrls ?? []);
+      epubUrlSet = response.epubUrls ? new Set(response.epubUrls) : undefined;
       pendingSaveStatuses = response.pendingSaves ?? {};
       invalidateHaystacks();
       normalizeOnCompare = response.normalizeOnCompare === true;
@@ -445,7 +444,7 @@ async function initializePopup(): Promise<void> {
     listRendered = false;
     listIsPreview = false;
     pendingSaveStatuses = {};
-    epubUrlSet = new Set();
+    epubUrlSet = undefined;
     invalidateHaystacks();
     renderedTotalPages = -1;
     currentPage = 1;
@@ -487,7 +486,7 @@ async function initializePopup(): Promise<void> {
     // Fast local-cache path: single IPC returned sorted articles + healthy diagnostic.
     if (bootstrap && Array.isArray(bootstrap.articles) && !bootstrap.error) {
       cachedArticles = bootstrap.articles;
-      epubUrlSet = new Set(bootstrap.epubUrls ?? []);
+      epubUrlSet = bootstrap.epubUrls ? new Set(bootstrap.epubUrls) : undefined;
       pendingSaveStatuses = bootstrap.pendingSaves ?? {};
       normalizeOnCompare = bootstrap.normalizeOnCompare === true;
       renderFromLocalCache();
