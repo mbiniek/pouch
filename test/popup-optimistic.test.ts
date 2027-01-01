@@ -551,6 +551,26 @@ async function openSelection() {
   expect(el("download-collection").disabled).toBe(true);
 }
 
+test("a bookmark without a copy can capture the matching open tab and become selectable", async () => {
+  const url = sampleArticles[4].url;
+  activeTab = { id: 1, url };
+  await openSelection();
+  const button = el("articles").querySelector(".capture-content");
+  expect(button).not.toBeNull();
+  const write = spyOn(store, "saveMissingContent").mockResolvedValue(undefined);
+  const tabs = browser.tabs;
+  Object.assign(tabs, { executeScript: async () => [{ pageUrl: url, html: "<p>Body</p>" }] });
+  try {
+    await button!.listeners.click[0]();
+    expect(write).toHaveBeenCalledWith("articles:a", url, { html: "<p>Body</p>", text: "" });
+    expect(checkboxes()[4].disabled).toBe(false);
+  } finally {
+    write.mockRestore();
+    Reflect.deleteProperty(tabs, "executeScript");
+    click(el("cancel-selection"));
+  }
+});
+
 test("selection spans pages and filters; clearing and cancelling leave articles alone", async () => {
   await openSelection();
   expect(el("send-collection").hidden).toBe(true);

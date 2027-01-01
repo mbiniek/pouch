@@ -381,7 +381,7 @@ body {
   }
 }
 
-label.article {
+.article:has(.epub-checkbox) {
   cursor: pointer;
 
   &:has(:checked) {

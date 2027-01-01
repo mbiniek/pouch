@@ -145,13 +145,35 @@ function readKey<T>(store: IDBObjectStore, key: string): Promise<T | undefined> 
   });
 }
 
-async function openOwnedStore(expected: string): Promise<IDBObjectStore> {
+async function openOwnedStore(
+  expected: string,
+  mode: IDBTransactionMode = "readonly",
+): Promise<IDBObjectStore> {
   const db = await openDb();
   if (!db) throw new Error("Article storage is unavailable.");
-  const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+  const store = db.transaction(STORE_NAME, mode).objectStore(STORE_NAME);
   const marker = await readKey<{ owner: string }>(store, OWNER_KEY);
   if (marker?.owner !== expected) throw new ContentOwnerChanged();
   return store;
+}
+
+/** Check ownership and fill only a missing copy in the same transaction. */
+export async function saveMissingContent(
+  owner: string,
+  url: string,
+  content: ArticleContent,
+): Promise<void> {
+  const store = await openOwnedStore(owner, "readwrite");
+  if (await resolveContent([url], (key) => readKey<StoredRecord>(store, key))) return;
+  await new Promise<void>((resolve, reject) => {
+    store.transaction.oncomplete = () => resolve();
+    store.transaction.onabort = () => reject(new Error("Could not save article content."));
+    store.put({
+      ...content,
+      url,
+      capturedAt: new Date().toISOString(),
+    } satisfies StoredArticleContent);
+  });
 }
 
 /** Recheck in a fresh transaction after generation, before starting the download. */

@@ -69,17 +69,19 @@ const EXTRACTION_TIMEOUT_MS = 8_000;
  * rather than failing; the race keeps a hung injection from delaying the
  * durable save commit.
  */
-export const extractArticleContent = (tabId: number): Effect.Effect<Capture | undefined> =>
-  Effect.promise(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => {
-        resolve(undefined);
-      }, EXTRACTION_TIMEOUT_MS);
-    });
-    // Clearing matters under Node/Bun test runners: a settled race must not
-    // leave a pending timer holding the process open.
-    return Promise.race([extract(tabId).catch(() => undefined), timeout]).finally(() => {
-      if (timer !== undefined) clearTimeout(timer);
-    });
+export function captureTab(tabId: number): Promise<Capture | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(undefined);
+    }, EXTRACTION_TIMEOUT_MS);
   });
+  // Clearing matters under Node/Bun test runners: a settled race must not
+  // leave a pending timer holding the process open.
+  return Promise.race([extract(tabId).catch(() => undefined), timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+export const extractArticleContent = (tabId: number): Effect.Effect<Capture | undefined> =>
+  Effect.promise(() => captureTab(tabId));

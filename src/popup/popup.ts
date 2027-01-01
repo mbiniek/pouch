@@ -5,6 +5,7 @@ import {
   showStorageDiagnostic,
 } from "../utils/storage-diagnostics-ui";
 import "../utils/chromium";
+import { captureTab } from "../background/content-extract";
 import type { Article } from "../types/common";
 import { logger } from "../utils/logger";
 import { isPopupPreview, POPUP_PAGE_SIZE, POPUP_PREVIEW_KEY } from "../utils/popup-preview";
@@ -13,6 +14,7 @@ import {
   ContentOwnerChanged,
   listStoredContentKeys,
   readExportContent,
+  saveMissingContent,
 } from "../utils/content-store";
 import { buildEpub, epubFileName } from "../utils/epub";
 import { articleContentUrls, articleHasEpub, EpubSelection } from "./epub-selection";
@@ -1429,9 +1431,9 @@ function createArticleElement(article: Article): HTMLElement {
     logger.warn("Invalid article ID:", article);
     throw new Error("Article ID is required and must be a non-negative integer");
   }
-  const articleElement = document.createElement(selection ? "label" : "div");
-  articleElement.className = "article";
   const available = articleHasEpub(article, epubUrlSet);
+  const articleElement = document.createElement(selection && available ? "label" : "div");
+  articleElement.className = "article";
   let contentWrapper: HTMLElement;
   if (selection) {
     const checkbox = document.createElement("input");
@@ -1474,6 +1476,49 @@ function createArticleElement(article: Article): HTMLElement {
     contentWrapper.appendChild(reason);
   }
   articleElement.appendChild(contentWrapper);
+  const tabId = currentTab?.id;
+  const url = article.url;
+  if (
+    selection &&
+    !available &&
+    tabId !== undefined &&
+    currentTab?.url === url &&
+    isValidHttpUrl(url)
+  ) {
+    const session = selection;
+    const button = document.createElement("button");
+    button.className = "capture-content";
+    button.textContent = "Capture page";
+    button.disabled = session.exporting;
+    button.addEventListener("click", async () => {
+      if (button.disabled || selection !== session || session.exporting || isStorageStopped())
+        return;
+      button.disabled = true;
+      button.textContent = "Capturing…";
+      try {
+        const capture = await captureTab(tabId);
+        if (selection !== session || isStorageStopped()) return;
+        if (capture?.pageUrl !== url) {
+          showRollbackBanner(
+            "Could not capture this article. Check that the full page is open and try again.",
+          );
+          return;
+        }
+        await saveMissingContent(session.owner, url, capture.content);
+        if (selection !== session || isStorageStopped()) return;
+        epubUrlSet?.add(url);
+        renderFromLocalCache();
+        announce("Article content saved. You can now select it.");
+      } catch {
+        if (selection === session)
+          showRollbackBanner("Could not save article content. Reopen Pouch and try again.");
+      } finally {
+        button.disabled = false;
+        button.textContent = "Capture page";
+      }
+    });
+    articleElement.appendChild(button);
+  }
   const pendingStatus = pendingSaveStatuses[String(article.id)];
   if (pendingStatus) {
     const badge = document.createElement("span");
